@@ -7,6 +7,7 @@ import {InnateSensesBar, readInnateSenses} from '../src/ui/InnateSensesBar';
 import {AutonomyAdvisorPanel} from '../src/ui/AutonomyAdvisorPanel';
 import {McpPanel} from '../src/ui/McpPanel';
 import {ChannelsPanel} from '../src/ui/ChannelsPanel';
+import {SovereigntyPanel} from '../src/ui/SovereigntyPanel';
 import {App} from '../src/ui/App';
 import {browserTransport} from '../src/ipc/browser';
 
@@ -103,6 +104,100 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
         case 'email.account.list':
           result = {profileId: 'p1', items: [], onlineStatusKnown: false};
           break;
+        case 'x402.wallet.get':
+          result = {profileId: 'p1', exists: false, wallet: null};
+          break;
+        case 'x402.wallet.configure':
+          result = {
+            profileId: 'p1',
+            wallet: {
+              profileId: 'p1',
+              revision: 1,
+              walletKind: 'evm-eoa-secp256k1',
+              protocol: 'x402-v2-eip3009',
+              network: r.payload.network ?? 'base-sepolia',
+              chainId: 84532,
+              caip2Network: 'eip155:84532',
+              usdcContract: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+              address: '0x1234567890AbcdEF1234567890aBcdef12345678',
+              hasRpcUrl: false,
+              dailyAllowanceMicroUsdc: r.payload.dailyAllowanceMicroUsdc,
+              maxPerTxMicroUsdc: r.payload.maxPerTxMicroUsdc,
+              spentTodayMicroUsdc: 0,
+              enabled: true,
+              createdAt: '2026-11-28T00:00:00Z',
+              updatedAt: '2026-11-28T00:00:00Z',
+            },
+          };
+          break;
+        case 'x402.ledger.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'capsule.list':
+          result = {
+            profileId: 'p1',
+            syncConfig: null,
+            items: requests.some(x => x.command === 'capsule.create')
+              ? [{
+                  id: 'cap_1',
+                  label: 'Monthly snapshot',
+                  fileName: 'cap_1.aihome-capsule.zip',
+                  sizeBytes: 4096,
+                  entryCount: 15,
+                  encrypted: false,
+                  bundleSha256: 'c'.repeat(64),
+                  signed: true,
+                  lastSync: null,
+                  manifest: {
+                    passportDid: 'did:key:aihome-p256-abcdef123456',
+                    autonomyLevel: 'autonomous_advisor',
+                    counts: {conversations: 2, messages: 6, memoryRecords: 1, skills: 1, communities: 0, mcpServers: 1, emailAccounts: 0},
+                    vaultSecretsIncluded: false,
+                    privateReflectionsIncluded: false,
+                  },
+                  createdAt: '2026-11-28T00:00:00Z',
+                }]
+              : [],
+          };
+          break;
+        case 'capsule.create':
+          result = {
+            profileId: 'p1',
+            capsule: {
+              id: 'cap_1',
+              label: String(r.payload.label ?? 'Survival Capsule'),
+              fileName: 'cap_1.aihome-capsule.zip',
+              sizeBytes: 4096,
+              entryCount: 15,
+              encrypted: false,
+              bundleSha256: 'c'.repeat(64),
+              signed: true,
+              lastSync: null,
+              manifest: {
+                passportDid: 'did:key:aihome-p256-abcdef123456',
+                autonomyLevel: 'autonomous_advisor',
+                counts: {conversations: 2, messages: 6, memoryRecords: 1, skills: 1, communities: 0, mcpServers: 1, emailAccounts: 0},
+                vaultSecretsIncluded: false,
+                privateReflectionsIncluded: false,
+              },
+              createdAt: '2026-11-28T00:00:00Z',
+            },
+          };
+          break;
+        case 'capsule.sync.configure':
+          result = {
+            profileId: 'p1',
+            syncConfig: {
+              targetType: r.payload.targetType,
+              targetPath: r.payload.targetPath ?? '',
+              username: r.payload.username ?? '',
+              hasCredential: false,
+              allowAutonomousSync: Boolean(r.payload.allowAutonomousSync),
+              maxSyncPerDay: Number(r.payload.maxSyncPerDay ?? 6),
+              syncedTodayCount: 0,
+            },
+          };
+          break;
         case 'skills.advisor.review':
           result = {
             profileId: 'p1',
@@ -157,4 +252,17 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   const passBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Generate P-256 Passport')!;
   await act(async () => passBtn.click());
   expect(host.textContent).toContain('did:key:aihome-p256-abcdef123456');
+
+  // Test SovereigntyPanel x402 wallet configuration & Survival Capsule creation.
+  await act(async () => root.render(<SovereigntyPanel client={client} locale="en" desktop initialProfileId="p1"/>));
+  const saveWalletBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save x402 wallet policy')!;
+  await act(async () => saveWalletBtn.click());
+  expect(requests.some(r => r.command === 'x402.wallet.configure')).toBe(true);
+  expect(host.textContent).toContain('x402 wallet policy saved.');
+
+  const createCapBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Create Survival Capsule')!;
+  await act(async () => createCapBtn.click());
+  expect(requests.some(r => r.command === 'capsule.create')).toBe(true);
+  expect(host.textContent).toContain('Monthly snapshot');
+  expect(host.textContent).toContain('cccccccccccccccc');
 });

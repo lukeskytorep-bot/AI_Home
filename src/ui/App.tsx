@@ -15,6 +15,7 @@ import {DiagnosticsPanel} from './DiagnosticsPanel';
 import {McpPanel} from './McpPanel';
 import {SkillsPanel} from './SkillsPanel';
 import {AutonomyAdvisorPanel} from './AutonomyAdvisorPanel';
+import {SovereigntyPanel} from './SovereigntyPanel';
 import {useEffect,useState,useMemo,useRef} from 'react';import type {Preferences,Transport,KernelStatus,AppEvent} from '../domain/types';import {Client} from '../ipc/client';import {locales,themes,t,applyTheme} from '../domain/packs';
 
 type Page = 'home' | 'autonomy' | 'notes' | 'community' | 'settings' | 'activity';
@@ -147,6 +148,7 @@ export function App({transport}:{transport:Transport}){
         </>}
         {settingsTab==='skills'&&<SkillsPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
         {settingsTab==='system'&&<>
+          <SovereigntyPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
           <BackupPanel client={client} locale={locale} desktop={desktop}/>
           <ExportPanel client={client} locale={locale} desktop={desktop}/>
           <DiagnosticsPanel client={client} locale={locale} desktop={desktop}/>

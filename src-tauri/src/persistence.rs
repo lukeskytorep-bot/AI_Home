@@ -2,7 +2,7 @@ use serde_json::{json,Value};
 use sqlx::{sqlite::{SqliteConnectOptions,SqlitePoolOptions},Row,SqlitePool};
 use std::path::{Path,PathBuf};
 use crate::domain::schema;
-pub const CURRENT_SCHEMA:i64=21;
+pub const CURRENT_SCHEMA:i64=22;
 pub struct Store {pub pool:SqlitePool,path:Option<PathBuf>}
 impl Store {
     pub async fn open(path:&Path)->Result<Self,sqlx::Error>{
@@ -155,7 +155,12 @@ impl Store {
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_passports (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_a2a_messages (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_email_accounts (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
-        sqlx::query("PRAGMA user_version=21").execute(&mut *tx).await?;tx.commit().await?;
+        // UX-5: Sovereignty Layer (real EVM/x402 EOA wallet + Infura RPC, ledger, real Survival Capsules & archive sync config).
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_x402_wallets (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_x402_ledger (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_survival_capsules (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_capsule_sync_configs (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        sqlx::query("PRAGMA user_version=22").execute(&mut *tx).await?;tx.commit().await?;
         let store=Self{pool,path};store.preferences().await?;Ok(store)
     }
 

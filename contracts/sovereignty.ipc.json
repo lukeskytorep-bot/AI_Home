@@ -1,0 +1,200 @@
+{
+  "contractVersion": 1,
+  "scope": "sovereignty",
+  "commands": {
+    "x402.wallet.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "exists": {"type": "boolean"},
+          "wallet": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "exists", "wallet"],
+        "additionalProperties": false
+      }
+    },
+    "x402.wallet.configure": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "network": {"enum": ["base-sepolia", "base-mainnet"]},
+          "rpcUrl": {"type": "string", "maxLength": 1024},
+          "dailyAllowanceMicroUsdc": {"type": "integer", "minimum": 0, "maximum": 1000000000},
+          "maxPerTxMicroUsdc": {"type": "integer", "minimum": 0, "maximum": 100000000},
+          "enabled": {"type": "boolean"}
+        },
+        "required": ["dailyAllowanceMicroUsdc", "maxPerTxMicroUsdc"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "wallet": {"type": "object"}
+        },
+        "required": ["profileId", "wallet"],
+        "additionalProperties": false
+      }
+    },
+    "x402.wallet.balance": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "address": {"type": "string", "minLength": 42},
+          "network": {"enum": ["base-sepolia", "base-mainnet"]},
+          "chainId": {"type": "integer"},
+          "ethBalanceWei": {"type": "string"},
+          "usdcBalanceMicro": {"type": "string"},
+          "checkedAt": {"type": "string"}
+        },
+        "required": ["profileId", "address", "network", "chainId", "ethBalanceWei", "usdcBalanceMicro", "checkedAt"],
+        "additionalProperties": false
+      }
+    },
+    "x402.payment.authorize": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "resourceUrl": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "recipientAddress": {"type": "string", "pattern": "^0x[0-9a-fA-F]{40}$"},
+          "amountMicroUsdc": {"type": "integer", "minimum": 1, "maximum": 100000000},
+          "purpose": {"type": "string", "minLength": 1, "maxLength": 512},
+          "executeHttp": {"type": "boolean"}
+        },
+        "required": ["resourceUrl", "recipientAddress", "amountMicroUsdc", "purpose"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "entry": {"type": "object"}
+        },
+        "required": ["profileId", "entry"],
+        "additionalProperties": false
+      }
+    },
+    "x402.ledger.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "capsule.create": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "label": {"type": "string", "maxLength": 128},
+          "passphrase": {"type": "string", "minLength": 8, "maxLength": 256}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "capsule": {"type": "object"}
+        },
+        "required": ["profileId", "capsule"],
+        "additionalProperties": false
+      }
+    },
+    "capsule.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"},
+          "syncConfig": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "items", "syncConfig"],
+        "additionalProperties": false
+      }
+    },
+    "capsule.sync.configure": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "targetType": {"enum": ["none", "local_folder", "webdav"]},
+          "targetPath": {"type": "string", "maxLength": 1024},
+          "username": {"type": "string", "maxLength": 256},
+          "password": {"type": "string", "maxLength": 512},
+          "allowAutonomousSync": {"type": "boolean"},
+          "maxSyncPerDay": {"type": "integer", "minimum": 1, "maximum": 48}
+        },
+        "required": ["targetType"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "syncConfig": {"type": "object"}
+        },
+        "required": ["profileId", "syncConfig"],
+        "additionalProperties": false
+      }
+    },
+    "capsule.sync.run": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "capsuleId": {"type": "string", "maxLength": 128},
+          "initiatedBy": {"enum": ["user", "resident"]}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "receipt": {"type": "object"}
+        },
+        "required": ["profileId", "receipt"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
