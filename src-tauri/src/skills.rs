@@ -42,13 +42,18 @@ pub fn supports(command: &str) -> bool {
             | "skills.delete"
             | "skills.policy.check"
             | "skills.advisor.review"
+            | "skills.autonomy.policy.get"
+            | "skills.autonomy.policy.set"
     )
 }
 
 pub fn mutates(command: &str) -> bool {
     matches!(
         command,
-        "skills.save" | "skills.delete" | "skills.advisor.review"
+        "skills.save"
+            | "skills.delete"
+            | "skills.advisor.review"
+            | "skills.autonomy.policy.set"
     )
 }
 
@@ -143,6 +148,11 @@ impl SkillsService {
             "skills.policy.check" => self.check_policy(profile_id, payload).await,
             "skills.advisor.review" => {
                 self.advisor_review_skill(profile_id, request_id, payload)
+                    .await
+            }
+            "skills.autonomy.policy.get" => self.get_autonomy_policy(profile_id).await,
+            "skills.autonomy.policy.set" => {
+                self.set_autonomy_policy(profile_id, request_id, payload)
                     .await
             }
             _ => Err("UNKNOWN_COMMAND".into()),
@@ -861,6 +871,94 @@ impl SkillsService {
             "approvedCapabilities": if verdict == "approved" { approved_caps } else { Vec::<String>::new() },
             "activated": activated,
             "skill": saved_skill,
+        });
+        self.save_receipt(request_id, &fingerprint, &result).await?;
+        Ok(result)
+    }
+
+    async fn get_autonomy_policy(&self, profile_id: &str) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let row = sqlx::query("SELECT body FROM profile_autonomy_policies WHERE profile_id=?")
+            .bind(profile_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage)?;
+        let policy = match row {
+            Some(r) => serde_json::from_str::<Value>(r.get::<&str, _>("body"))
+                .map_err(|_| "STORAGE_ERROR".to_string())?,
+            None => json!({
+                "revision": 0,
+                "autonomyLevel": "initiative",
+                "allowedAutoCapabilities": ["read_context", "draft_only", "mcp_read_only"],
+            }),
+        };
+        Ok(json!({
+            "profileId": profile_id,
+            "policy": policy,
+        }))
+    }
+
+    async fn set_autonomy_policy(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let fingerprint = sha256_hex(
+            json!([
+                "skills.autonomy.policy.set",
+                profile_id,
+                payload.get("autonomyLevel"),
+                payload.get("allowedAutoCapabilities"),
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let level = payload["autonomyLevel"]
+            .as_str()
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let caps = normalize_capabilities(payload.get("allowedAutoCapabilities"), true)?;
+        let existing_rev: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM profile_autonomy_policies WHERE profile_id=?")
+                .bind(profile_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?;
+        let revision = existing_rev.map(|r| r + 1).unwrap_or(1);
+        let now = Utc::now().to_rfc3339();
+        let body = json!({
+            "schemaVersion": 1,
+            "profileId": profile_id,
+            "revision": revision,
+            "autonomyLevel": level,
+            "allowedAutoCapabilities": caps,
+            "updatedAt": now,
+        });
+        if existing_rev.is_some() {
+            sqlx::query("UPDATE profile_autonomy_policies SET revision=?, body=? WHERE profile_id=?")
+                .bind(revision)
+                .bind(body.to_string())
+                .bind(profile_id)
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+        } else {
+            sqlx::query("INSERT INTO profile_autonomy_policies(profile_id, revision, body) VALUES(?,?,?)")
+                .bind(profile_id)
+                .bind(revision)
+                .bind(body.to_string())
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+        }
+        let result = json!({
+            "profileId": profile_id,
+            "policy": body,
         });
         self.save_receipt(request_id, &fingerprint, &result).await?;
         Ok(result)

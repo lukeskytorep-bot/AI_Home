@@ -1,0 +1,180 @@
+{
+  "contractVersion": 1,
+  "scope": "channels",
+  "commands": {
+    "passport.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "exists": {"type": "boolean"},
+          "passport": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "exists", "passport"],
+        "additionalProperties": false
+      }
+    },
+    "passport.create": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "label": {"type": "string", "maxLength": 128}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "passport": {"type": "object"}
+        },
+        "required": ["profileId", "passport"],
+        "additionalProperties": false
+      }
+    },
+    "a2a.message.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "a2a.message.send": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "peerDid": {"type": "string", "minLength": 1, "maxLength": 256},
+          "peerLabel": {"type": "string", "maxLength": 128},
+          "kind": {"enum": ["proposal", "knowledge_barter", "reply", "refusal"]},
+          "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+          "body": {"type": "string", "minLength": 1, "maxLength": 16384}
+        },
+        "required": ["peerDid", "kind", "subject", "body"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "message": {"type": "object"}
+        },
+        "required": ["profileId", "message"],
+        "additionalProperties": false
+      }
+    },
+    "a2a.message.receive": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "senderDid": {"type": "string", "minLength": 1, "maxLength": 256},
+          "senderLabel": {"type": "string", "maxLength": 128},
+          "kind": {"enum": ["proposal", "knowledge_barter", "reply", "refusal"]},
+          "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+          "body": {"type": "string", "minLength": 1, "maxLength": 16384},
+          "senderPublicKeyPem": {"type": "string", "maxLength": 4096},
+          "signature": {"type": "string", "maxLength": 2048}
+        },
+        "required": ["senderDid", "kind", "subject", "body"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "message": {"type": "object"}
+        },
+        "required": ["profileId", "message"],
+        "additionalProperties": false
+      }
+    },
+    "email.account.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"},
+          "onlineStatusKnown": {"type": "boolean"}
+        },
+        "required": ["profileId", "items", "onlineStatusKnown"],
+        "additionalProperties": false
+      }
+    },
+    "email.account.save": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "accountId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "label": {"type": "string", "minLength": 1, "maxLength": 128},
+          "address": {"type": "string", "minLength": 3, "maxLength": 254},
+          "imapHost": {"type": "string", "minLength": 1, "maxLength": 256},
+          "smtpHost": {"type": "string", "minLength": 1, "maxLength": 256},
+          "appPassword": {"type": "string", "maxLength": 4096},
+          "allowSend": {"type": "boolean"},
+          "enabled": {"type": "boolean"}
+        },
+        "required": ["label", "address", "imapHost", "smtpHost"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "account": {"type": "object"}
+        },
+        "required": ["profileId", "account"],
+        "additionalProperties": false
+      }
+    },
+    "email.account.delete": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "accountId": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": ["accountId"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "accountId": {"type": "string", "minLength": 1},
+          "deleted": {"type": "boolean"}
+        },
+        "required": ["profileId", "accountId", "deleted"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

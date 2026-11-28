@@ -18,11 +18,6 @@ interface AdvisorReviewResult {
   skill: {id: string; name: string; source: string; enabled: boolean} | null;
 }
 
-interface StoredAutonomyPolicy {
-  level: AutonomyLevel;
-  allowedAutoCapabilities: string[];
-}
-
 const ALL_CAPABILITIES = [
   'read_context',
   'draft_only',
@@ -31,34 +26,6 @@ const ALL_CAPABILITIES = [
   'mcp_mutating',
   'community_publish',
 ] as const;
-
-const POLICY_STORAGE_PREFIX = 'ai-home.autonomy-advisor.v1:';
-
-function readStoredPolicy(profileId: string): StoredAutonomyPolicy {
-  try {
-    const raw = localStorage.getItem(POLICY_STORAGE_PREFIX + profileId);
-    if (!raw) return {level: 'initiative', allowedAutoCapabilities: ['read_context', 'draft_only', 'mcp_read_only']};
-    const parsed = JSON.parse(raw) as Partial<StoredAutonomyPolicy>;
-    const level: AutonomyLevel =
-      parsed.level === 'on_demand' || parsed.level === 'initiative' || parsed.level === 'autonomous_advisor'
-        ? parsed.level
-        : 'initiative';
-    const caps = Array.isArray(parsed.allowedAutoCapabilities)
-      ? parsed.allowedAutoCapabilities.filter((c): c is string => typeof c === 'string' && (ALL_CAPABILITIES as readonly string[]).includes(c))
-      : ['read_context', 'draft_only', 'mcp_read_only'];
-    return {level, allowedAutoCapabilities: caps};
-  } catch {
-    return {level: 'initiative', allowedAutoCapabilities: ['read_context', 'draft_only', 'mcp_read_only']};
-  }
-}
-
-function writeStoredPolicy(profileId: string, policy: StoredAutonomyPolicy) {
-  try {
-    localStorage.setItem(POLICY_STORAGE_PREFIX + profileId, JSON.stringify(policy));
-  } catch {
-    // Ignore storage quota errors in restricted preview hosts.
-  }
-}
 
 export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}: {
   client: Client;
@@ -125,18 +92,50 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
   }, [client, desktop, initialProfileId]);
 
   useEffect(() => {
-    if (!profileId) return;
-    const policy = readStoredPolicy(profileId);
-    setLevel(policy.level);
-    setAllowedCaps(policy.allowedAutoCapabilities);
+    if (!desktop || !profileId) return;
+    let active = true;
     setPolicySaved(false);
     setReview(null);
-  }, [profileId]);
+    void client.call<{policy: {autonomyLevel?: AutonomyLevel; allowedAutoCapabilities?: string[]}}>(
+      'skills.autonomy.policy.get',
+      {},
+      undefined,
+      profileId,
+    ).then(res => {
+      if (!active || !res.ok) return;
+      const p = res.result.policy;
+      if (p.autonomyLevel === 'on_demand' || p.autonomyLevel === 'initiative' || p.autonomyLevel === 'autonomous_advisor') {
+        setLevel(p.autonomyLevel);
+      }
+      if (Array.isArray(p.allowedAutoCapabilities)) {
+        setAllowedCaps(p.allowedAutoCapabilities.filter(c => (ALL_CAPABILITIES as readonly string[]).includes(c)));
+      }
+    }).catch(() => {
+      // Fallback to safe defaults if mock transport does not implement autonomy policy yet.
+    });
+    return () => { active = false; };
+  }, [client, desktop, profileId]);
 
-  function savePolicy() {
-    if (!profileId) return;
-    writeStoredPolicy(profileId, {level, allowedAutoCapabilities: allowedCaps});
-    setPolicySaved(true);
+  async function savePolicy() {
+    if (!desktop || !profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setPolicySaved(false);
+    try {
+      const r = await client.call('skills.autonomy.policy.set', {
+        autonomyLevel: level,
+        allowedAutoCapabilities: allowedCaps,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setPolicySaved(true);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function toggleCap(list: string[], setList: (next: string[]) => void, cap: string) {

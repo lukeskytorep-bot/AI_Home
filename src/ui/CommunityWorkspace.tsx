@@ -4,6 +4,7 @@ import type {Client} from '../ipc/client';
 import {t} from '../domain/packs';
 import {listStandardProfiles, type SetupProfile} from './firstConversation';
 import {CommunityPanel} from './CommunityPanel';
+import {ChannelsPanel} from './ChannelsPanel';
 
 interface ContactEntry {
   record: {id: string; kind: string; state: string; subjectRef?: string; createdAt: string};
@@ -452,6 +453,7 @@ export function CommunityWorkspace({client, transport, locale, initialProfileId}
           </>}
     </section>
 
+    <ChannelsPanel client={client} locale={locale} desktop={desktop} profileId={profileId} />
     <CommunityPanel client={client} transport={transport} locale={locale} />
   </div>;
 }

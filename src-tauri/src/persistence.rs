@@ -2,7 +2,7 @@ use serde_json::{json,Value};
 use sqlx::{sqlite::{SqliteConnectOptions,SqlitePoolOptions},Row,SqlitePool};
 use std::path::{Path,PathBuf};
 use crate::domain::schema;
-pub const CURRENT_SCHEMA:i64=20;
+pub const CURRENT_SCHEMA:i64=21;
 pub struct Store {pub pool:SqlitePool,path:Option<PathBuf>}
 impl Store {
     pub async fn open(path:&Path)->Result<Self,sqlx::Error>{
@@ -150,7 +150,12 @@ impl Store {
         sqlx::query("CREATE TABLE IF NOT EXISTS community_accounts (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         // 4B-12/13 Skills: per-profile declarative skills with strict no-self-grant capability allowlists.
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_skills (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
-        sqlx::query("PRAGMA user_version=20").execute(&mut *tx).await?;tx.commit().await?;
+        // UX-4: persistent per-profile autonomy policy, P-256 passport (DID), A2A signed diplomacy messages, and Email sense accounts.
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_autonomy_policies (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_passports (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_a2a_messages (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_email_accounts (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("PRAGMA user_version=21").execute(&mut *tx).await?;tx.commit().await?;
         let store=Self{pool,path};store.preferences().await?;Ok(store)
     }
 

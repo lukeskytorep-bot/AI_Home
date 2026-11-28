@@ -174,6 +174,58 @@
         "required": ["profileId", "verdict", "advisorNotes", "approvedCapabilities", "activated", "skill"],
         "additionalProperties": false
       }
+    },
+    "skills.autonomy.policy.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "policy": {"type": "object"}
+        },
+        "required": ["profileId", "policy"],
+        "additionalProperties": false
+      }
+    },
+    "skills.autonomy.policy.set": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "autonomyLevel": {"enum": ["on_demand", "initiative", "autonomous_advisor"]},
+          "allowedAutoCapabilities": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "enum": [
+                "read_context",
+                "draft_only",
+                "mcp_read_only",
+                "community_read_only",
+                "mcp_mutating",
+                "community_publish"
+              ]
+            }
+          }
+        },
+        "required": ["autonomyLevel", "allowedAutoCapabilities"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "policy": {"type": "object"}
+        },
+        "required": ["profileId", "policy"],
+        "additionalProperties": false
+      }
     }
   }
 }

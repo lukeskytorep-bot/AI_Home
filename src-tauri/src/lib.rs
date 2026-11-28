@@ -20,6 +20,7 @@ pub mod experimental_pilot;
 pub mod mcp_client;
 pub mod community_social;
 pub mod skills;
+pub mod channels;
 mod export;
 mod deletion;
 pub mod memory;

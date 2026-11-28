@@ -6,6 +6,7 @@ import type {Request, Response, Transport} from '../src/domain/types';
 import {InnateSensesBar, readInnateSenses} from '../src/ui/InnateSensesBar';
 import {AutonomyAdvisorPanel} from '../src/ui/AutonomyAdvisorPanel';
 import {McpPanel} from '../src/ui/McpPanel';
+import {ChannelsPanel} from '../src/ui/ChannelsPanel';
 import {App} from '../src/ui/App';
 import {browserTransport} from '../src/ipc/browser';
 
@@ -84,6 +85,24 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
         case 'mcp.server.list':
           result = {profileId: 'p1', items: []};
           break;
+        case 'skills.autonomy.policy.get':
+          result = {profileId: 'p1', policy: {revision: 0, autonomyLevel: 'initiative', allowedAutoCapabilities: ['read_context', 'draft_only']}};
+          break;
+        case 'skills.autonomy.policy.set':
+          result = {profileId: 'p1', policy: {revision: 1, ...r.payload}};
+          break;
+        case 'passport.get':
+          result = {profileId: 'p1', exists: false, passport: null};
+          break;
+        case 'passport.create':
+          result = {profileId: 'p1', passport: {did: 'did:key:aihome-p256-abcdef123456', label: 'Nemo', algorithm: 'ecdsa-p256-sha256', publicKeyFingerprint: 'a'.repeat(64), createdAt: '2026-11-28T00:00:00Z'}};
+          break;
+        case 'a2a.message.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'email.account.list':
+          result = {profileId: 'p1', items: [], onlineStatusKnown: false};
+          break;
         case 'skills.advisor.review':
           result = {
             profileId: 'p1',
@@ -107,6 +126,10 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   const levelRadio = host.querySelector<HTMLInputElement>('input[value="autonomous_advisor"]')!;
   await act(async () => { levelRadio.click(); });
 
+  const savePolBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save autonomy policy')!;
+  await act(async () => savePolBtn.click());
+  expect(requests.some(r => r.command === 'skills.autonomy.policy.set' && r.payload.autonomyLevel === 'autonomous_advisor')).toBe(true);
+
   const nameInput = host.querySelector<HTMLInputElement>('form input:not([type=checkbox]):not([type=radio])')!;
   const instrArea = host.querySelector<HTMLTextAreaElement>('form textarea')!;
   await act(async () => {
@@ -128,4 +151,10 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   await act(async () => searxBtn.click());
   const endpointInput = host.querySelector<HTMLInputElement>('input[type="url"]')!;
   expect(endpointInput.value).toBe('http://127.0.0.1:8080/mcp');
+
+  // Test ChannelsPanel P-256 Passport creation.
+  await act(async () => root.render(<ChannelsPanel client={client} locale="en" desktop profileId="p1"/>));
+  const passBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Generate P-256 Passport')!;
+  await act(async () => passBtn.click());
+  expect(host.textContent).toContain('did:key:aihome-p256-abcdef123456');
 });
