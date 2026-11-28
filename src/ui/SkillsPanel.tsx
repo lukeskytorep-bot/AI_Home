@@ -19,7 +19,7 @@ interface SkillRecord {
   description: string;
   instructions: string;
   instructionsSha256: string;
-  source: 'user' | 'imported';
+  source: 'user' | 'imported' | 'advisor_approved';
   requestedCapabilities: string[];
   grantedCapabilities: string[];
   enabled: boolean;

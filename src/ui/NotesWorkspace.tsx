@@ -12,6 +12,11 @@ interface ContinuityCounters {
   privateReflectionCount: number;
 }
 
+interface AutonomousSummaryItem {
+  profileId: string;
+  displayName: string;
+}
+
 export function NotesWorkspace({client, locale, desktop, initialProfileId}: {
   client: Client;
   locale: string;
@@ -21,6 +26,8 @@ export function NotesWorkspace({client, locale, desktop, initialProfileId}: {
   const text = (key: string) => t(locale, key);
   const [profiles, setProfiles] = useState<SetupProfile[]>([]);
   const [profileId, setProfileId] = useState(initialProfileId ?? '');
+  const [autonomousItems, setAutonomousItems] = useState<AutonomousSummaryItem[]>([]);
+  const [identityProfileId, setIdentityProfileId] = useState('');
   const [identityBook, setIdentityBook] = useState<ContinuityCounters | null>(null);
   const [error, setError] = useState('');
   const attempts = useRef(new Map<string, MemoryAttempt>());
@@ -41,17 +48,32 @@ export function NotesWorkspace({client, locale, desktop, initialProfileId}: {
     }).catch(() => {
       if (active) setError('error.transport');
     });
-    void client.call<{items: Array<{profileId: string; displayName: string}>}>('autonomous.instance.list', {})
-      .then(async res => {
-        if (!active || !res.ok || !res.result.items.length) {
-          if (active) setIdentityBook(null);
-          return;
-        }
-        const first = res.result.items[0];
-        const statusRes = await client.call<{
-          displayName: string;
-          continuitySummary?: {activeEpisodeCount: number; approvedSelfRecordCount: number; privateReflectionCount: number};
-        }>('autonomous.instance.status', {}, undefined, first.profileId);
+    void client.call<{items: AutonomousSummaryItem[]}>('autonomous.instance.list', {})
+      .then(res => {
+        if (!active || !res.ok) return;
+        setAutonomousItems(res.result.items);
+        setIdentityProfileId(old => {
+          if (old && res.result.items.some(i => i.profileId === old)) return old;
+          return res.result.items[0]?.profileId ?? '';
+        });
+      })
+      .catch(() => {
+        // Optional read-only summary; keep Notes fully functional if autonomous summary is unavailable.
+      });
+    return () => { active = false; };
+  }, [client, desktop, initialProfileId]);
+
+  useEffect(() => {
+    if (!desktop || !identityProfileId) {
+      setIdentityBook(null);
+      return;
+    }
+    let active = true;
+    void client.call<{
+      displayName: string;
+      continuitySummary?: {activeEpisodeCount: number; approvedSelfRecordCount: number; privateReflectionCount: number};
+    }>('autonomous.instance.status', {}, undefined, identityProfileId)
+      .then(statusRes => {
         if (!active || !statusRes.ok || !statusRes.result.continuitySummary) return;
         setIdentityBook({
           displayName: statusRes.result.displayName,
@@ -61,10 +83,10 @@ export function NotesWorkspace({client, locale, desktop, initialProfileId}: {
         });
       })
       .catch(() => {
-        // Optional read-only summary; keep Notes fully functional if autonomous summary is unavailable.
+        if (active) setIdentityBook(null);
       });
     return () => { active = false; };
-  }, [client, desktop, initialProfileId]);
+  }, [client, desktop, identityProfileId]);
 
   if (!desktop) {
     return <section className="setup notes-workspace" aria-labelledby="notes-title">
@@ -79,7 +101,16 @@ export function NotesWorkspace({client, locale, desktop, initialProfileId}: {
     <p className="muted">{text('notes.subtitle')}</p>
     <p className="autonomous-notice" role="note">{text('notes.readOnlyNotice')}</p>
     {identityBook && <div className="autonomous-card identity-book">
-      <h2>{text('ux2.identityTitle')} · {identityBook.displayName}</h2>
+      <div className="autonomous-header">
+        <h2>{text('ux2.identityTitle')} · {identityBook.displayName}</h2>
+        {autonomousItems.length > 1 && <select
+          aria-label={text('ux3.identitySelect')}
+          value={identityProfileId}
+          onChange={e => setIdentityProfileId(e.target.value)}
+        >
+          {autonomousItems.map(item => <option key={item.profileId} value={item.profileId}>{item.displayName}</option>)}
+        </select>}
+      </div>
       <p className="muted">{text('ux2.identitySubtitle')}</p>
       <div className="identity-metrics">
         <div className="identity-metric"><span>{text('ux2.identityMissions')}</span><strong>{identityBook.activeEpisodeCount}</strong></div>

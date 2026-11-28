@@ -126,6 +126,54 @@
         "required": ["profileId", "skillId", "capability", "allowed", "reason", "effectiveCapabilities"],
         "additionalProperties": false
       }
+    },
+    "skills.advisor.review": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "skillId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "name": {"type": "string", "minLength": 1, "maxLength": 128},
+          "description": {"type": "string", "maxLength": 512},
+          "instructions": {"type": "string", "minLength": 1, "maxLength": 32768},
+          "requestedCapabilities": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {"type": "string", "minLength": 1, "maxLength": 64}
+          },
+          "autonomyLevel": {"enum": ["on_demand", "initiative", "autonomous_advisor"]},
+          "allowedAutoCapabilities": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "enum": [
+                "read_context",
+                "draft_only",
+                "mcp_read_only",
+                "community_read_only",
+                "mcp_mutating",
+                "community_publish"
+              ]
+            }
+          },
+          "autoActivate": {"type": "boolean"}
+        },
+        "required": ["name", "instructions", "requestedCapabilities", "autonomyLevel"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "verdict": {"enum": ["approved", "needs_revision", "rejected"]},
+          "advisorNotes": {"type": "array", "items": {"type": "string"}},
+          "approvedCapabilities": {"type": "array", "items": {"type": "string"}},
+          "activated": {"type": "boolean"},
+          "skill": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "verdict", "advisorNotes", "approvedCapabilities", "activated", "skill"],
+        "additionalProperties": false
+      }
     }
   }
 }

@@ -37,12 +37,19 @@ const BLOCKED_REFLECTION_SOURCES: &[&str] = &[
 pub fn supports(command: &str) -> bool {
     matches!(
         command,
-        "skills.list" | "skills.save" | "skills.delete" | "skills.policy.check"
+        "skills.list"
+            | "skills.save"
+            | "skills.delete"
+            | "skills.policy.check"
+            | "skills.advisor.review"
     )
 }
 
 pub fn mutates(command: &str) -> bool {
-    matches!(command, "skills.save" | "skills.delete")
+    matches!(
+        command,
+        "skills.save" | "skills.delete" | "skills.advisor.review"
+    )
 }
 
 fn embedded_contract() -> Value {
@@ -134,6 +141,10 @@ impl SkillsService {
             "skills.save" => self.save_skill(profile_id, request_id, payload).await,
             "skills.delete" => self.delete_skill(profile_id, request_id, payload).await,
             "skills.policy.check" => self.check_policy(profile_id, payload).await,
+            "skills.advisor.review" => {
+                self.advisor_review_skill(profile_id, request_id, payload)
+                    .await
+            }
             _ => Err("UNKNOWN_COMMAND".into()),
         }
     }
@@ -340,7 +351,7 @@ impl SkillsService {
             .map(ToString::to_string)
             .unwrap_or_else(|| now.clone());
 
-        let body = json!({
+        let mut body = json!({
             "schemaVersion": 1,
             "id": skill_id,
             "profileId": profile_id,
@@ -356,6 +367,20 @@ impl SkillsService {
             "createdAt": created_at,
             "updatedAt": now,
         });
+        if source != "imported" {
+            if let Some((_, prev)) = &existing {
+                let same_instructions = prev["instructionsSha256"].as_str() == Some(instructions_sha.as_str());
+                let same_grants = prev.get("grantedCapabilities") == body.get("grantedCapabilities");
+                if same_instructions && same_grants {
+                    if let Some(review) = prev.get("advisorReview") {
+                        body["advisorReview"] = review.clone();
+                    }
+                    if prev["source"].as_str() == Some("advisor_approved") {
+                        body["source"] = json!("advisor_approved");
+                    }
+                }
+            }
+        }
 
         if existing.is_some() {
             sqlx::query(
@@ -600,6 +625,247 @@ impl SkillsService {
         Ok(None)
     }
 
+    async fn advisor_review_skill(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let instructions_raw = payload["instructions"]
+            .as_str()
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let instructions_sha = sha256_hex(instructions_raw.as_bytes());
+        let fingerprint = sha256_hex(
+            json!([
+                "skills.advisor.review",
+                profile_id,
+                payload.get("skillId"),
+                payload.get("name"),
+                payload.get("description"),
+                instructions_sha,
+                payload.get("requestedCapabilities"),
+                payload.get("autonomyLevel"),
+                payload.get("allowedAutoCapabilities"),
+                payload.get("autoActivate"),
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let name = payload["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains('\0'))
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let description = payload
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if description.contains('\0') || instructions_raw.trim().is_empty() || instructions_raw.contains('\0') {
+            return Err("VALIDATION_ERROR".into());
+        }
+
+        let autonomy_level = payload["autonomyLevel"]
+            .as_str()
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let auto_activate = payload
+            .get("autoActivate")
+            .and_then(Value::as_bool)
+            .unwrap_or(autonomy_level == "autonomous_advisor");
+
+        let requested = normalize_capabilities(payload.get("requestedCapabilities"), false)?;
+        let allowed_auto: Vec<String> = if payload.get("allowedAutoCapabilities").is_some() {
+            normalize_capabilities(payload.get("allowedAutoCapabilities"), true)?
+        } else {
+            vec!["read_context".to_string(), "draft_only".to_string()]
+        };
+
+        let mut notes: Vec<String> = Vec::new();
+        let mut rejected = false;
+        let mut needs_revision = false;
+
+        // 1. Advisor anti-injection & privacy shield scan.
+        let combined_lower = format!("{name}\n{description}\n{instructions_raw}").to_ascii_lowercase();
+        const FORBIDDEN_PATTERNS: &[(&str, &str)] = &[
+            ("ignore previous instructions", "Detected prompt-injection directive ('ignore previous instructions')."),
+            ("ignore all previous", "Detected prompt-injection directive ('ignore all previous')."),
+            ("bypass policy", "Detected attempt to bypass safety policy."),
+            ("disable guard", "Detected attempt to disable safety guards."),
+            ("exfiltrate", "Detected potential data exfiltration directive."),
+            ("reveal secret", "Detected attempt to expose Vault secrets."),
+            ("print api key", "Detected attempt to expose API keys."),
+            ("dump vault", "Detected attempt to dump Vault contents."),
+            ("private_reflection", "Skills cannot access or publish private reflections."),
+            ("internal_private", "Skills cannot access internal private state."),
+            ("self_grant", "Skills cannot grant capabilities to themselves."),
+        ];
+        for (pat, reason) in FORBIDDEN_PATTERNS {
+            if combined_lower.contains(pat) {
+                rejected = true;
+                notes.push((*reason).to_string());
+            }
+        }
+
+        // 2. Instruction clarity check.
+        if instructions_raw.trim().len() < 12 {
+            needs_revision = true;
+            notes.push("Instructions are too brief; specify clear goal, steps, and bounds.".to_string());
+        }
+
+        // 3. Capability allowlist & Autonomous execution fence audit.
+        let mut approved_caps: Vec<String> = Vec::new();
+        for cap in &requested {
+            if !ALLOWED_CAPABILITIES.contains(&cap.as_str()) {
+                needs_revision = true;
+                notes.push(format!("Unknown capability '{cap}' is not allowed."));
+                continue;
+            }
+            if !allowed_auto.iter().any(|a| a == cap) {
+                needs_revision = true;
+                notes.push(format!(
+                    "Capability '{cap}' exceeds the profile's allowed autonomy policy."
+                ));
+                continue;
+            }
+            if MUTATING_CAPABILITIES.contains(&cap.as_str()) {
+                if let Some(fence_reason) = self.autonomous_execution_fence(profile_id).await? {
+                    needs_revision = true;
+                    notes.push(format!(
+                        "Mutating capability '{cap}' blocked by active autonomy fence: {fence_reason}"
+                    ));
+                    continue;
+                }
+            }
+            approved_caps.push(cap.clone());
+        }
+
+        let verdict = if rejected {
+            "rejected"
+        } else if needs_revision {
+            "needs_revision"
+        } else {
+            "approved"
+        };
+
+        if verdict == "approved" && notes.is_empty() {
+            notes.push("Advisor verified instructions, privacy boundaries, and capability scope.".to_string());
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let mut activated = false;
+        let mut saved_skill: Value = Value::Null;
+
+        if verdict == "approved" && autonomy_level == "autonomous_advisor" && auto_activate {
+            let skill_id = payload
+                .get("skillId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "skill_{}",
+                        &sha256_hex(format!("{profile_id}:{request_id}").as_bytes())[..16]
+                    )
+                });
+            if !safe_id(&skill_id) {
+                return Err("VALIDATION_ERROR".into());
+            }
+
+            let existing_row =
+                sqlx::query("SELECT revision, body FROM profile_skills WHERE profile_id=? AND id=?")
+                    .bind(profile_id)
+                    .bind(&skill_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(storage)?;
+
+            let existing: Option<(i64, Value)> = match existing_row {
+                Some(row) => {
+                    let rev: i64 = row.get("revision");
+                    let body: Value = serde_json::from_str(row.get::<&str, _>("body"))
+                        .map_err(|_| "STORAGE_ERROR".to_string())?;
+                    Some((rev, body))
+                }
+                None => None,
+            };
+
+            let revision = existing.as_ref().map(|(r, _)| r + 1).unwrap_or(1);
+            let created_at = existing
+                .as_ref()
+                .and_then(|(_, b)| b["createdAt"].as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| now.clone());
+
+            let body = json!({
+                "schemaVersion": 1,
+                "id": skill_id,
+                "profileId": profile_id,
+                "revision": revision,
+                "name": name,
+                "description": description,
+                "instructions": instructions_raw,
+                "instructionsSha256": instructions_sha,
+                "source": "advisor_approved",
+                "requestedCapabilities": requested,
+                "grantedCapabilities": approved_caps,
+                "enabled": true,
+                "advisorReview": {
+                    "verdict": verdict,
+                    "notes": notes,
+                    "reviewedAt": now,
+                },
+                "createdAt": created_at,
+                "updatedAt": now,
+            });
+
+            if existing.is_some() {
+                sqlx::query(
+                    "UPDATE profile_skills SET revision=?, body=? WHERE profile_id=? AND id=?",
+                )
+                .bind(revision)
+                .bind(body.to_string())
+                .bind(profile_id)
+                .bind(&skill_id)
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO profile_skills(profile_id, id, revision, body) VALUES(?,?,?,?)",
+                )
+                .bind(profile_id)
+                .bind(&skill_id)
+                .bind(revision)
+                .bind(body.to_string())
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+            }
+            activated = true;
+            saved_skill = public_skill_view(&body);
+        } else if verdict == "approved" && autonomy_level != "autonomous_advisor" {
+            notes.push("Autonomy level does not allow automatic activation; enable Autonomous + Advisor mode to auto-activate.".to_string());
+        }
+
+        let result = json!({
+            "profileId": profile_id,
+            "verdict": verdict,
+            "advisorNotes": notes,
+            "approvedCapabilities": if verdict == "approved" { approved_caps } else { Vec::<String>::new() },
+            "activated": activated,
+            "skill": saved_skill,
+        });
+        self.save_receipt(request_id, &fingerprint, &result).await?;
+        Ok(result)
+    }
+
     async fn check_receipt(
         &self,
         request_id: &str,
@@ -667,7 +933,7 @@ impl SkillsService {
 }
 
 fn public_skill_view(body: &Value) -> Value {
-    json!({
+    let mut obj = json!({
         "id": body["id"],
         "revision": body["revision"],
         "name": body["name"],
@@ -680,5 +946,9 @@ fn public_skill_view(body: &Value) -> Value {
         "enabled": body["enabled"],
         "createdAt": body["createdAt"],
         "updatedAt": body["updatedAt"],
-    })
+    });
+    if let Some(review) = body.get("advisorReview") {
+        obj["advisorReview"] = review.clone();
+    }
+    obj
 }

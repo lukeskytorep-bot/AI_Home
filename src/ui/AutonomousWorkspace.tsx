@@ -549,13 +549,18 @@ export function AutonomousWorkspace({client, locale, desktop, onBackToStandard}:
 
     {status && <>
       {(() => {
+        const wake = status.activeWakePlan;
+        const aiSleepDeadline = wake?.origin === 'ai_decision' && wake?.nextWakeAt && Date.parse(wake.nextWakeAt) > Date.now();
+        const aiSleepEventOnly = wake?.origin === 'ai_decision' && wake?.mode === 'event_only';
         const presence = status.instance.status === 'inactive'
           ? text('ux2.presence.paused')
           : status.instance.status === 'recovery_required'
             ? text('ux2.presence.recovery')
-            : status.activeWakePlan?.origin === 'ai_decision' && status.activeWakePlan?.nextWakeAt
-              ? `${text('ux2.presence.sleeping')} ${status.activeWakePlan.nextWakeAt}`
-              : text('ux2.presence.ready');
+            : aiSleepEventOnly
+              ? text('ux3.presence.sleepingEventOnly')
+              : aiSleepDeadline
+                ? `${text('ux2.presence.sleeping')} ${wake.nextWakeAt}`
+                : text('ux2.presence.ready');
         return <div className="presence-banner" role="status">
           <span className={'presence-dot ' + status.instance.status} aria-hidden="true"/>
           <strong>{status.displayName}</strong> · <span>{presence}</span>

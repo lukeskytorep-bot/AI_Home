@@ -14,10 +14,11 @@ import {ActivityPanel} from './ActivityPanel';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
 import {McpPanel} from './McpPanel';
 import {SkillsPanel} from './SkillsPanel';
+import {AutonomyAdvisorPanel} from './AutonomyAdvisorPanel';
 import {useEffect,useState,useMemo,useRef} from 'react';import type {Preferences,Transport,KernelStatus,AppEvent} from '../domain/types';import {Client} from '../ipc/client';import {locales,themes,t,applyTheme} from '../domain/packs';
 
 type Page = 'home' | 'autonomy' | 'notes' | 'community' | 'settings' | 'activity';
-type SettingsTab = 'appearance' | 'residents' | 'senses' | 'skills' | 'system';
+type SettingsTab = 'appearance' | 'residents' | 'autonomy' | 'senses' | 'skills' | 'system';
 
 export function App({transport}:{transport:Transport}){
  const client=useMemo(()=>new Client(transport),[transport]);const [prefs,setPrefs]=useState<Preferences>();const [draft,setDraft]=useState({locale:'en',themeId:'orbital',themeVariant:'light' as Preferences['themeVariant']});const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [saved,setSaved]=useState(false);const [ready,setReady]=useState(false);const [retry,setRetry]=useState(0);const revision=useRef(0);const sequence=useRef(0);// Draft ownership is independent of the last committed revision.
@@ -121,7 +122,7 @@ export function App({transport}:{transport:Transport}){
           <a className="settings-jump" href="#diagnostics" onClick={e=>{e.preventDefault();setSettingsTab('system');requestAnimationFrame(()=>document.getElementById('diagnostics')?.scrollIntoView?.());}}>{text('nav.diagnostics')}</a>
         </div>
         <div className="settings-tabs" role="tablist" aria-label={text('nav.settings')}>
-          {(['appearance','residents','senses','skills','system'] as SettingsTab[]).map(tab=><button
+          {(['appearance','residents','autonomy','senses','skills','system'] as SettingsTab[]).map(tab=><button
             key={tab}
             type="button"
             role="tab"
@@ -135,6 +136,7 @@ export function App({transport}:{transport:Transport}){
           <ConnectionsSetup client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
           <WorkspaceMemorySettings client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
         </>}
+        {settingsTab==='autonomy'&&<AutonomyAdvisorPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
         {settingsTab==='senses'&&<>
           <section className="setup" aria-labelledby="senses-settings-title">
             <h2 id="senses-settings-title">{text('senses.title')}</h2>

@@ -98,4 +98,14 @@ input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0;accent-co
 .identity-metric span{font-size:12px;color:var(--muted)}
 .identity-metric strong{font-size:22px;font-weight:600;color:var(--accent)}
 .dev-sim-panel{opacity:.9}
+.advisor-levels{display:grid;gap:10px;margin:8px 0 14px}
+.advisor-level-card{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface);cursor:pointer}
+.advisor-level-card.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.advisor-level-card p{margin:4px 0 0;font-size:12px}
+.advisor-cap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:6px 14px;margin:8px 0}
+.advisor-report.verdict-approved{border-color:color-mix(in srgb,var(--success) 60%,var(--border))}
+.advisor-report.verdict-rejected{border-color:color-mix(in srgb,var(--error) 65%,var(--border))}
+.sense-preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:10px;margin-top:8px}
+.sense-preset-card{display:grid;gap:4px;text-align:left;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface);min-height:auto}
+.sense-preset-card:hover{border-color:var(--accent)}
 @media(max-width:700px){.settings-tabs{gap:6px}.settings-tab{flex:1 1 auto;text-align:center}.header-status-group{gap:8px}}

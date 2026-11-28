@@ -173,6 +173,7 @@ impl Application {
                 | "skills.save"
                 | "skills.delete"
                 | "skills.policy.check"
+                | "skills.advisor.review"
         ) {
             let skills = crate::skills::SkillsService::new(self.store.pool.clone());
             return Ok(match skills.dispatch(r).await {

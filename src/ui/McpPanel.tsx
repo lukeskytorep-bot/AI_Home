@@ -214,6 +214,33 @@ export function McpPanel({client, locale, desktop, initialProfileId}: {
       {error && <div role="alert" className="error">{text(error)}</div>}
       {notice && <div role="status" className="autonomous-status-banner">{notice}</div>}
 
+      <div className="autonomous-card sense-catalog">
+        <h3>{text('mcp.catalogTitle')}</h3>
+        <p className="muted">{text('mcp.catalogSubtitle')}</p>
+        <div className="sense-preset-grid">
+          {[
+            {id: 'brave', name: 'Brave Web Search', endpoint: 'https://mcp.brave.com/v1/mcp', descKey: 'mcp.preset.brave'},
+            {id: 'tavily', name: 'Tavily Research Search', endpoint: 'https://mcp.tavily.com/mcp', descKey: 'mcp.preset.tavily'},
+            {id: 'searxng', name: 'SearXNG (Local)', endpoint: 'http://127.0.0.1:8080/mcp', descKey: 'mcp.preset.searxng'},
+            {id: 'webfetch', name: 'Web & RSS Reader', endpoint: 'http://127.0.0.1:8090/mcp', descKey: 'mcp.preset.webfetch'},
+          ].map(preset => (
+            <button
+              key={preset.id}
+              type="button"
+              className="sense-preset-card"
+              onClick={() => {
+                setName(preset.name);
+                setEndpoint(preset.endpoint);
+                setAllowMutating(false);
+              }}
+            >
+              <strong>{preset.name}</strong>
+              <small className="muted">{text(preset.descKey)}</small>
+            </button>
+          ))}
+        </div>
+      </div>
+
       <form className="fields" onSubmit={e => void saveServer(e)}>
         <label>{text('mcp.serverName')}
           <input value={name} maxLength={128} onChange={e => setName(e.target.value)} required />
@@ -224,9 +251,9 @@ export function McpPanel({client, locale, desktop, initialProfileId}: {
         <label>{text('mcp.apiKey')}
           <input ref={apiKeyRef} type="password" autoComplete="off" maxLength={8192} />
         </label>
-        <label>
+        <label className="checkbox-row">
           <input type="checkbox" checked={allowMutating} onChange={e => setAllowMutating(e.target.checked)} />
-          {' '}{text('mcp.allowMutating')}
+          <span>{text('mcp.allowMutating')}</span>
         </label>
         <button type="submit" disabled={busy || !profileId || !name.trim() || !endpoint.trim()}>{text('mcp.addServer')}</button>
       </form>
