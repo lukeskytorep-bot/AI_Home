@@ -53,7 +53,25 @@ interface EnergySummary {
   monthlyRemainingPct: number | null;
 }
 
-type HomeTab = 'board' | 'desk' | 'bookmarks';
+interface ContextStatusView {
+  usedTokens: number;
+  contextWindowTokens: number;
+  fillPct: number;
+  status: 'healthy' | 'warning' | 'handoff_required';
+  handoffRecommended: boolean;
+  selfInitiativeEnabled: boolean;
+}
+
+interface HandoffItem {
+  id: string;
+  currentTask: string;
+  nextStep: string;
+  fillPctAtHandoff: number;
+  dailyDeskFile: string | null;
+  createdAt: string;
+}
+
+type HomeTab = 'board' | 'desk' | 'bookmarks' | 'continuity';
 
 export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
   client: Client;
@@ -72,6 +90,9 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [board, setBoard] = useState<BoardNote[]>([]);
   const [desk, setDesk] = useState<DeskFile[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [ctxStatus, setCtxStatus] = useState<ContextStatusView | null>(null);
+  const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
+  const [selfInitiative, setSelfInitiative] = useState(false);
 
   const [showRename, setShowRename] = useState(false);
   const [newName, setNewName] = useState('');
@@ -81,6 +102,8 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [bmkTitle, setBmkTitle] = useState('');
   const [bmkUrl, setBmkUrl] = useState('');
   const [bmkKind, setBmkKind] = useState<'forum' | 'rss' | 'article' | 'agent_directory'>('forum');
+  const [handoffTask, setHandoffTask] = useState('');
+  const [handoffNext, setHandoffNext] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -107,7 +130,70 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
     } catch {
       // Optional UX-7 panel in legacy mocks.
     }
+    try {
+      const [ctxRes, hndRes, initRes] = await Promise.all([
+        client.call<ContextStatusView>('session.context.status', {}, undefined, pid),
+        client.call<{items: HandoffItem[]}>('session.handoff.list', {}, undefined, pid),
+        client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.get', {}, undefined, pid),
+      ]);
+      if (ctxRes.ok) setCtxStatus(ctxRes.result);
+      if (hndRes.ok) setHandoffs(hndRes.result.items);
+      if (initRes.ok) setSelfInitiative(Boolean(initRes.result.initiative.selfInitiativeEnabled));
+    } catch {
+      // Optional UX-8 commands in older mocks.
+    }
   }, [client, desktop]);
+
+  async function toggleInitiative(next: boolean) {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.set', {
+        selfInitiativeEnabled: next,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setSelfInitiative(r.result.initiative.selfInitiativeEnabled);
+        setNotice(next ? text('initiative.enabledNotice') : text('initiative.disabledNotice'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createHandoff(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !handoffTask.trim() || !handoffNext.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('session.handoff.create', {
+        currentTask: handoffTask.trim(),
+        nextStep: handoffNext.trim(),
+        fillPctAtHandoff: ctxStatus?.fillPct ?? 0,
+        flushToDailyDesk: true,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setHandoffTask('');
+        setHandoffNext('');
+        setNotice(text('handoff.created'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (desktop && profileId) void loadAll(profileId);
@@ -285,9 +371,19 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               {text('homelife.state.' + (overview?.liveState ?? 'at_home'))}
               {overview?.humanName ? ` · ${text('homelife.housemate')}: ${overview.humanName}` : ''}
               {energy ? ` · ${text('budget.day')}: ${energy.dailyRemainingPct ?? '∞'}%` : ''}
+              {ctxStatus ? ` · ${text('handoff.contextPill')}: ${ctxStatus.fillPct}%` : ''}
             </p>
           </div>
-          <div style={{display: 'flex', gap: '0.4rem', flexWrap: 'wrap'}}>
+          <div style={{display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center'}}>
+            <label className="checkbox-inline" style={{marginRight: '0.25rem'}}>
+              <input
+                type="checkbox"
+                checked={selfInitiative}
+                disabled={busy}
+                onChange={e => void toggleInitiative(e.target.checked)}
+              />
+              {text('initiative.toggleLabel')}
+            </label>
             <button type="button" disabled={busy} onClick={() => setShowRename(v => !v)}>
               {text('homelife.renameBtn')}
             </button>
@@ -333,6 +429,9 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
         </button>
         <button type="button" role="tab" aria-selected={tab === 'bookmarks'} className={'settings-tab' + (tab === 'bookmarks' ? ' active' : '')} onClick={() => setTab('bookmarks')}>
           {text('homelife.tab.bookmarks')} ({bookmarks.length})
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'continuity'} className={'settings-tab' + (tab === 'continuity' ? ' active' : '')} onClick={() => setTab('continuity')}>
+          {text('handoff.tabTitle')} ({handoffs.length})
         </button>
       </div>
 
@@ -431,6 +530,45 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               <div>
                 <button type="submit" className="primary" disabled={busy || !bmkTitle.trim() || !bmkUrl.trim()}>
                   {text('homelife.bookmarkSave')}
+                </button>
+              </div>
+            </form>
+          </details>
+        </div>
+      )}
+
+      {tab === 'continuity' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          <p className="muted">{text('handoff.hint')}</p>
+          {ctxStatus && (
+            <p className="muted">
+              <strong>{text('handoff.contextPill')}:</strong> {ctxStatus.usedTokens} / {ctxStatus.contextWindowTokens} tok ({ctxStatus.fillPct}% · {ctxStatus.status})
+            </p>
+          )}
+          {handoffs.length === 0 ? (
+            <p className="muted">{text('handoff.empty')}</p>
+          ) : (
+            <ul className="compact-list">
+              {handoffs.map(h => (
+                <li key={h.id}>
+                  <strong>{h.currentTask}</strong> → {h.nextStep}{' '}
+                  {h.dailyDeskFile && <code>{h.dailyDeskFile}</code>}
+                </li>
+              ))}
+            </ul>
+          )}
+          <details style={{marginTop: '0.75rem'}}>
+            <summary className="muted" style={{cursor: 'pointer'}}>{text('handoff.createToggle')}</summary>
+            <form onSubmit={e => void createHandoff(e)} className="fields" style={{marginTop: '0.5rem'}}>
+              <label>{text('handoff.currentTask')}
+                <input value={handoffTask} maxLength={512} onChange={e => setHandoffTask(e.target.value)} />
+              </label>
+              <label>{text('handoff.nextStep')}
+                <input value={handoffNext} maxLength={512} onChange={e => setHandoffNext(e.target.value)} />
+              </label>
+              <div>
+                <button type="submit" className="primary" disabled={busy || !handoffTask.trim() || !handoffNext.trim()}>
+                  {text('handoff.createBtn')}
                 </button>
               </div>
             </form>

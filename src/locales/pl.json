@@ -932,6 +932,18 @@
     "homelife.bookmarkUrl": "Adres URL",
     "homelife.bookmarkKind": "Rodzaj",
     "homelife.bookmarkSave": "Dodaj na Półkę z lekturami",
-    "homelife.bookmarkSaved": "Dodano na Półkę z lekturami."
+    "homelife.bookmarkSaved": "Dodano na Półkę z lekturami.",
+    "initiative.toggleLabel": "Samodzielny rytm",
+    "initiative.enabledNotice": "Samodzielny rytm włączony — Mieszkaniec może sam badać sieć i działać w ramach budżetu energii.",
+    "initiative.disabledNotice": "Samodzielny rytm wstrzymany — Mieszkaniec czeka na Ciebie.",
+    "handoff.contextPill": "Kontekst",
+    "handoff.tabTitle": "Ciągłość i Handoff",
+    "handoff.hint": "Monitoruje zapełnienie okna kontekstowego i wykonuje Pre-Compaction Memory Flush do pliku DAILY-YYYY-MM-DD.md na Biurku Mieszkańca przed zmianą sesji, aby nie zgubić wątku.",
+    "handoff.empty": "Nie zapisano jeszcze żadnych przekazań sesji.",
+    "handoff.createToggle": "Zapisz Pakiet Przekazania Sesji (Pre-Compaction Flush)",
+    "handoff.currentTask": "Bieżące zadanie w toku",
+    "handoff.nextStep": "Następny krok dla nowej sesji",
+    "handoff.createBtn": "Zapisz Handoff i dziennik",
+    "handoff.created": "Pakiet Przekazania Sesji zapisany i dopisany do pliku DAILY na Biurku."
   }
 }

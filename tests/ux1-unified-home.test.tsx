@@ -315,6 +315,32 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
             alreadyPresent: [],
           };
           break;
+        case 'session.context.status':
+          result = {
+            profileId: 'p1',
+            usedTokens: 1200,
+            contextWindowTokens: 8192,
+            fillPct: 14,
+            status: 'healthy',
+            handoffRecommended: false,
+            selfInitiativeEnabled: false,
+          };
+          break;
+        case 'session.handoff.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'home.initiative.get':
+          result = {
+            profileId: 'p1',
+            initiative: {selfInitiativeEnabled: false, preferredIntervalMinutes: 60},
+          };
+          break;
+        case 'home.initiative.set':
+          result = {
+            profileId: 'p1',
+            initiative: {selfInitiativeEnabled: Boolean(r.payload.selfInitiativeEnabled), preferredIntervalMinutes: 60},
+          };
+          break;
         case 'skills.advisor.review':
           result = {
             profileId: 'p1',

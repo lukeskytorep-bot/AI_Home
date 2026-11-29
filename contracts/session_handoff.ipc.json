@@ -1,0 +1,129 @@
+{
+  "contractVersion": 1,
+  "scope": "session_handoff",
+  "commands": {
+    "session.context.status": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "conversationId": {"type": "string", "maxLength": 128},
+          "contextWindowTokens": {"type": "integer", "minimum": 1024, "maximum": 2000000}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "usedTokens": {"type": "integer"},
+          "contextWindowTokens": {"type": "integer"},
+          "fillPct": {"type": "integer"},
+          "status": {"enum": ["healthy", "warning", "handoff_required"]},
+          "handoffRecommended": {"type": "boolean"},
+          "selfInitiativeEnabled": {"type": "boolean"}
+        },
+        "required": [
+          "profileId",
+          "usedTokens",
+          "contextWindowTokens",
+          "fillPct",
+          "status",
+          "handoffRecommended",
+          "selfInitiativeEnabled"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "session.handoff.create": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "sourceConversationId": {"type": "string", "maxLength": 128},
+          "currentTask": {"type": "string", "minLength": 1, "maxLength": 512},
+          "completedSteps": {"type": "array", "items": {"type": "string", "maxLength": 256}, "maxItems": 20},
+          "openQuestions": {"type": "array", "items": {"type": "string", "maxLength": 256}, "maxItems": 20},
+          "nextStep": {"type": "string", "minLength": 1, "maxLength": 512},
+          "fillPctAtHandoff": {"type": "integer", "minimum": 0, "maximum": 100},
+          "flushToDailyDesk": {"type": "boolean"}
+        },
+        "required": ["currentTask", "nextStep"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "handoff": {"type": "object"},
+          "dailyDeskFile": {"type": ["string", "null"]},
+          "continuationPrompt": {"type": "string"}
+        },
+        "required": ["profileId", "handoff", "dailyDeskFile", "continuationPrompt"],
+        "additionalProperties": false
+      }
+    },
+    "session.handoff.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.initiative.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "initiative": {"type": "object"}
+        },
+        "required": ["profileId", "initiative"],
+        "additionalProperties": false
+      }
+    },
+    "home.initiative.set": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "selfInitiativeEnabled": {"type": "boolean"},
+          "preferredIntervalMinutes": {"type": "integer", "minimum": 10, "maximum": 1440},
+          "allowWebExploration": {"type": "boolean"},
+          "allowForumDiscovery": {"type": "boolean"},
+          "allowBoardOutreach": {"type": "boolean"},
+          "respectEnergyBudget": {"type": "boolean"}
+        },
+        "required": ["selfInitiativeEnabled"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "initiative": {"type": "object"}
+        },
+        "required": ["profileId", "initiative"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

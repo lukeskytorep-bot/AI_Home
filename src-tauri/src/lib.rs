@@ -24,6 +24,7 @@ pub mod channels;
 pub mod sovereignty;
 pub mod web_sense;
 pub mod home_life;
+pub mod session_handoff;
 mod export;
 mod deletion;
 pub mod memory;

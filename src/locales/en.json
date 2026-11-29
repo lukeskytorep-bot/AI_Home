@@ -932,6 +932,18 @@
     "homelife.bookmarkUrl": "URL",
     "homelife.bookmarkKind": "Kind",
     "homelife.bookmarkSave": "Add to Reading Shelf",
-    "homelife.bookmarkSaved": "Added to Reading Shelf."
+    "homelife.bookmarkSaved": "Added to Reading Shelf.",
+    "initiative.toggleLabel": "Self-Initiative Rhythm",
+    "initiative.enabledNotice": "Self-Initiative Rhythm enabled — your Resident may proactively explore and act within its energy budget.",
+    "initiative.disabledNotice": "Self-Initiative Rhythm paused — Resident waits for you.",
+    "handoff.contextPill": "Context",
+    "handoff.tabTitle": "Continuity & Handoff",
+    "handoff.hint": "Monitors context window fullness and performs a Pre-Compaction Memory Flush to DAILY-YYYY-MM-DD.md on the Resident Desk before switching sessions so no work is lost.",
+    "handoff.empty": "No session handoffs recorded yet.",
+    "handoff.createToggle": "Save Session Handoff (Pre-Compaction Flush)",
+    "handoff.currentTask": "Current task in progress",
+    "handoff.nextStep": "Next step for the new session",
+    "handoff.createBtn": "Flush & Save Handoff",
+    "handoff.created": "Session Handoff saved and flushed to DAILY note on Desk."
   }
 }
