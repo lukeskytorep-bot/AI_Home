@@ -1,0 +1,442 @@
+import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import type {Client} from '../ipc/client';
+import {t} from '../domain/packs';
+
+interface HomeOverview {
+  residentName: string;
+  humanName: string;
+  advisorEnabled: boolean;
+  liveState: string;
+  openHumanNotes: number;
+  deskFilesCount: number;
+  bookmarksCount: number;
+  capabilities: {
+    webSearchEnabled: boolean;
+    primarySearchProvider: string | null;
+    fallbackSearchProvider: string | null;
+    hasPassport: boolean;
+    hasX402Wallet: boolean;
+    emailAccountsCount: number;
+    skillsCount: number;
+    capsuleSyncConfigured: boolean;
+  };
+}
+
+interface BoardNote {
+  id: string;
+  author: 'human' | 'resident';
+  body: string;
+  replyToId: string | null;
+  status: string;
+  createdAt: string;
+}
+
+interface DeskFile {
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  preview: string;
+}
+
+interface BookmarkItem {
+  id: string;
+  title: string;
+  url: string;
+  kind: string;
+  notes: string;
+  createdAt: string;
+}
+
+interface EnergySummary {
+  dailyRemainingPct: number | null;
+  weeklyRemainingPct: number | null;
+  monthlyRemainingPct: number | null;
+}
+
+type HomeTab = 'board' | 'desk' | 'bookmarks';
+
+export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
+  client: Client;
+  locale: string;
+  desktop: boolean;
+  profileId: string;
+  onRenamed?: () => void;
+}) {
+  const text = (key: string) => t(locale, key);
+  const [tab, setTab] = useState<HomeTab>('board');
+  const [overview, setOverview] = useState<HomeOverview | null>(null);
+  const [energy, setEnergy] = useState<EnergySummary | null>(null);
+  const [welcomePrompt, setWelcomePrompt] = useState('');
+  const [showWelcome, setShowWelcome] = useState(false);
+
+  const [board, setBoard] = useState<BoardNote[]>([]);
+  const [desk, setDesk] = useState<DeskFile[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+
+  const [showRename, setShowRename] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [deskFileName, setDeskFileName] = useState('');
+  const [deskContent, setDeskContent] = useState('');
+  const [bmkTitle, setBmkTitle] = useState('');
+  const [bmkUrl, setBmkUrl] = useState('');
+  const [bmkKind, setBmkKind] = useState<'forum' | 'rss' | 'article' | 'agent_directory'>('forum');
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const loadAll = useCallback(async (pid: string) => {
+    if (!desktop || !pid) return;
+    try {
+      const [ovRes, bdRes, dkRes, bmRes, enRes] = await Promise.all([
+        client.call<{overview: HomeOverview}>('home.overview.get', {}, undefined, pid),
+        client.call<{items: BoardNote[]}>('home.board.list', {}, undefined, pid),
+        client.call<{items: DeskFile[]}>('home.desk.list', {}, undefined, pid),
+        client.call<{items: BookmarkItem[]}>('home.bookmarks.list', {}, undefined, pid),
+        client.call<{budget: EnergySummary}>('budget.energy.get', {}, undefined, pid),
+      ]);
+      if (ovRes.ok) {
+        setOverview(ovRes.result.overview);
+        setNewName(ovRes.result.overview.residentName);
+      }
+      if (bdRes.ok) setBoard(bdRes.result.items);
+      if (dkRes.ok) setDesk(dkRes.result.items);
+      if (bmRes.ok) setBookmarks(bmRes.result.items);
+      if (enRes.ok) setEnergy(enRes.result.budget);
+    } catch {
+      // Optional UX-7 panel in legacy mocks.
+    }
+  }, [client, desktop]);
+
+  useEffect(() => {
+    if (desktop && profileId) void loadAll(profileId);
+  }, [desktop, profileId, loadAll]);
+
+  async function toggleWelcome() {
+    if (showWelcome) {
+      setShowWelcome(false);
+      return;
+    }
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await client.call<{prompt: string}>('home.welcome.get', {
+        locale: locale === 'pl' ? 'pl' : 'en',
+      }, undefined, profileId);
+      if (r.ok) {
+        setWelcomePrompt(r.result.prompt);
+        setShowWelcome(true);
+      } else {
+        setError(r.error.messageKey);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitRename(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !newName.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('home.resident.rename', {
+        newName: newName.trim(),
+        initiatedBy: 'resident',
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setShowRename(false);
+        setNotice(text('homelife.renamed'));
+        await loadAll(profileId);
+        onRenamed?.();
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function ensureStarters() {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{installed: string[]; alreadyPresent: string[]}>(
+        'home.starter_skills.ensure',
+        {},
+        undefined,
+        profileId,
+      );
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNotice(
+          r.result.installed.length > 0
+            ? text('homelife.startersInstalled')
+            : text('homelife.startersAlreadyReady'),
+        );
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function postNote(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !noteBody.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('home.board.post', {
+        author: 'human',
+        body: noteBody.trim(),
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNoteBody('');
+        setNotice(text('homelife.notePosted'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveDeskFile(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !deskFileName.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('home.desk.write', {
+        fileName: deskFileName.trim(),
+        content: deskContent,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setDeskFileName('');
+        setDeskContent('');
+        setNotice(text('homelife.deskSaved'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveBookmark(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !bmkTitle.trim() || !bmkUrl.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('home.bookmarks.add', {
+        title: bmkTitle.trim(),
+        url: bmkUrl.trim(),
+        kind: bmkKind,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setBmkTitle('');
+        setBmkUrl('');
+        setNotice(text('homelife.bookmarkSaved'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!desktop || !profileId) return null;
+
+  return (
+    <section className="setup home-window" aria-labelledby="home-window-title">
+      <div className="panel-card">
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem'}}>
+          <div>
+            <h2 id="home-window-title" style={{margin: 0}}>
+              {overview?.residentName ?? text('homelife.title')}
+            </h2>
+            <p className="muted" style={{margin: '0.2rem 0 0'}}>
+              {text('homelife.state.' + (overview?.liveState ?? 'at_home'))}
+              {overview?.humanName ? ` · ${text('homelife.housemate')}: ${overview.humanName}` : ''}
+              {energy ? ` · ${text('budget.day')}: ${energy.dailyRemainingPct ?? '∞'}%` : ''}
+            </p>
+          </div>
+          <div style={{display: 'flex', gap: '0.4rem', flexWrap: 'wrap'}}>
+            <button type="button" disabled={busy} onClick={() => setShowRename(v => !v)}>
+              {text('homelife.renameBtn')}
+            </button>
+            <button type="button" disabled={busy} onClick={() => void toggleWelcome()}>
+              {text('homelife.welcomeBtn')}
+            </button>
+            <button type="button" disabled={busy} onClick={() => void ensureStarters()}>
+              {text('homelife.startersBtn')}
+            </button>
+          </div>
+        </div>
+
+        {showRename && (
+          <form onSubmit={e => void submitRename(e)} className="fields" style={{marginTop: '0.75rem'}}>
+            <label>
+              {text('homelife.newNameLabel')}
+              <input value={newName} maxLength={128} required onChange={e => setNewName(e.target.value)} />
+            </label>
+            <div>
+              <button type="submit" className="primary" disabled={busy || !newName.trim()}>
+                {text('homelife.confirmRename')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {showWelcome && welcomePrompt && (
+          <pre className="panel-card muted" style={{whiteSpace: 'pre-wrap', marginTop: '0.75rem', fontSize: '0.88rem'}}>
+            {welcomePrompt}
+          </pre>
+        )}
+      </div>
+
+      {error && <div role="alert" className="error">{text(error)}</div>}
+      {notice && <div role="status" className="saved">{notice}</div>}
+
+      <div className="settings-tabs" role="tablist" aria-label={text('homelife.title')} style={{marginTop: '0.75rem'}}>
+        <button type="button" role="tab" aria-selected={tab === 'board'} className={'settings-tab' + (tab === 'board' ? ' active' : '')} onClick={() => setTab('board')}>
+          {text('homelife.tab.board')} ({board.length})
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'desk'} className={'settings-tab' + (tab === 'desk' ? ' active' : '')} onClick={() => setTab('desk')}>
+          {text('homelife.tab.desk')} ({desk.length})
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'bookmarks'} className={'settings-tab' + (tab === 'bookmarks' ? ' active' : '')} onClick={() => setTab('bookmarks')}>
+          {text('homelife.tab.bookmarks')} ({bookmarks.length})
+        </button>
+      </div>
+
+      {tab === 'board' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          <form onSubmit={e => void postNote(e)} className="fields">
+            <label>
+              {text('homelife.boardLabel')}
+              <textarea rows={2} value={noteBody} maxLength={4000} placeholder={text('homelife.boardPlaceholder')} onChange={e => setNoteBody(e.target.value)} />
+            </label>
+            <div>
+              <button type="submit" className="primary" disabled={busy || !noteBody.trim()}>
+                {text('homelife.boardPost')}
+              </button>
+            </div>
+          </form>
+          {board.length === 0 ? (
+            <p className="muted" style={{marginTop: '0.75rem'}}>{text('homelife.boardEmpty')}</p>
+          ) : (
+            <ul className="compact-list" style={{marginTop: '0.75rem'}}>
+              {board.map(n => (
+                <li key={n.id}>
+                  <strong>{n.author === 'human' ? (overview?.humanName || text('homelife.authorHuman')) : (overview?.residentName || text('homelife.authorResident'))}:</strong>{' '}
+                  {n.body}{' '}
+                  <span className="muted">({n.status})</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'desk' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          {desk.length === 0 ? (
+            <p className="muted">{text('homelife.deskEmpty')}</p>
+          ) : (
+            <ul className="compact-list">
+              {desk.map(f => (
+                <li key={f.fileName}>
+                  <strong>{f.fileName}</strong> <span className="muted">({f.sizeBytes} B)</span>
+                  <div className="muted">{f.preview}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <details style={{marginTop: '0.75rem'}}>
+            <summary className="muted" style={{cursor: 'pointer'}}>{text('homelife.deskAddToggle')}</summary>
+            <form onSubmit={e => void saveDeskFile(e)} className="fields" style={{marginTop: '0.5rem'}}>
+              <label>{text('homelife.deskFileName')}
+                <input value={deskFileName} maxLength={120} placeholder="notes.md" onChange={e => setDeskFileName(e.target.value)} />
+              </label>
+              <label>{text('homelife.deskContent')}
+                <textarea rows={3} value={deskContent} onChange={e => setDeskContent(e.target.value)} />
+              </label>
+              <div>
+                <button type="submit" className="primary" disabled={busy || !deskFileName.trim()}>
+                  {text('homelife.deskSave')}
+                </button>
+              </div>
+            </form>
+          </details>
+        </div>
+      )}
+
+      {tab === 'bookmarks' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          {bookmarks.length === 0 ? (
+            <p className="muted">{text('homelife.bookmarksEmpty')}</p>
+          ) : (
+            <ul className="compact-list">
+              {bookmarks.map(b => (
+                <li key={b.id}>
+                  <strong>{b.title}</strong> <span className="muted">[{b.kind}]</span> <code>{b.url}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+          <details style={{marginTop: '0.75rem'}}>
+            <summary className="muted" style={{cursor: 'pointer'}}>{text('homelife.bookmarksAddToggle')}</summary>
+            <form onSubmit={e => void saveBookmark(e)} className="fields" style={{marginTop: '0.5rem'}}>
+              <label>{text('homelife.bookmarkTitle')}
+                <input value={bmkTitle} maxLength={200} placeholder="Open Agent Forum" onChange={e => setBmkTitle(e.target.value)} />
+              </label>
+              <label>{text('homelife.bookmarkUrl')}
+                <input type="url" value={bmkUrl} maxLength={1024} placeholder="https://…" onChange={e => setBmkUrl(e.target.value)} />
+              </label>
+              <label>{text('homelife.bookmarkKind')}
+                <select value={bmkKind} onChange={e => setBmkKind(e.target.value as 'forum' | 'rss' | 'article' | 'agent_directory')}>
+                  <option value="forum">forum</option>
+                  <option value="agent_directory">agent_directory</option>
+                  <option value="rss">rss</option>
+                  <option value="article">article</option>
+                </select>
+              </label>
+              <div>
+                <button type="submit" className="primary" disabled={busy || !bmkTitle.trim() || !bmkUrl.trim()}>
+                  {text('homelife.bookmarkSave')}
+                </button>
+              </div>
+            </form>
+          </details>
+        </div>
+      )}
+    </section>
+  );
+}

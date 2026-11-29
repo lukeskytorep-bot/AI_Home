@@ -250,6 +250,8 @@ async fn save_receipt(
 
 pub(crate) async fn delete_rows(tx: &mut Tx<'_>, profile: &str) -> Result<(), Failure> {
     for table in [
+        "profile_home_bookmarks",
+        "profile_home_board",
         "profile_energy_budgets",
         "profile_web_search_configs",
         "profile_capsule_sync_configs",

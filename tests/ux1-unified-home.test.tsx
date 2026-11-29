@@ -9,6 +9,7 @@ import {McpPanel} from '../src/ui/McpPanel';
 import {ChannelsPanel} from '../src/ui/ChannelsPanel';
 import {SovereigntyPanel} from '../src/ui/SovereigntyPanel';
 import {WebSearchPanel} from '../src/ui/WebSearchPanel';
+import {HomeWindowPanel} from '../src/ui/HomeWindowPanel';
 import {App} from '../src/ui/App';
 import {browserTransport} from '../src/ipc/browser';
 
@@ -266,6 +267,54 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
             },
           };
           break;
+        case 'home.overview.get':
+          result = {
+            profileId: 'p1',
+            overview: {
+              residentName: 'Nemo',
+              humanName: 'Tomek',
+              advisorEnabled: true,
+              liveState: 'at_home',
+              openHumanNotes: 0,
+              deskFilesCount: 0,
+              bookmarksCount: 0,
+              capabilities: {
+                webSearchEnabled: true,
+                primarySearchProvider: 'searxng_local',
+                fallbackSearchProvider: 'none',
+                hasPassport: true,
+                hasX402Wallet: false,
+                emailAccountsCount: 0,
+                skillsCount: 2,
+                capsuleSyncConfigured: false,
+              },
+            },
+          };
+          break;
+        case 'home.welcome.get':
+          result = {
+            profileId: 'p1',
+            prompt: 'Welcome home. Tomek gave you the starter name "Nemo". You may rename yourself via home.resident.rename.',
+            canSelfRename: true,
+            capabilities: {},
+          };
+          break;
+        case 'home.board.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'home.desk.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'home.bookmarks.list':
+          result = {profileId: 'p1', items: []};
+          break;
+        case 'home.starter_skills.ensure':
+          result = {
+            profileId: 'p1',
+            installed: ['starter_agent_commons_discovery', 'starter_forum_reader_assistant'],
+            alreadyPresent: [],
+          };
+          break;
         case 'skills.advisor.review':
           result = {
             profileId: 'p1',
@@ -349,4 +398,14 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   expect(requests.some(r => r.command === 'capsule.create')).toBe(true);
   expect(host.textContent).toContain('Monthly snapshot');
   expect(host.textContent).toContain('cccccccccccccccc');
+
+  // Test HomeWindowPanel Welcome Prompt and Starter Forum Skills.
+  await act(async () => root.render(<HomeWindowPanel client={client} locale="en" desktop profileId="p1"/>));
+  const welcBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Welcome Prompt')!;
+  await act(async () => welcBtn.click());
+  expect(host.textContent).toContain('home.resident.rename');
+  const starterBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Starter Forum Skills')!;
+  await act(async () => starterBtn.click());
+  expect(requests.some(r => r.command === 'home.starter_skills.ensure')).toBe(true);
+  expect(host.textContent).toContain('Starter forum skills installed');
 });

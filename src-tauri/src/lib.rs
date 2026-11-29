@@ -23,6 +23,7 @@ pub mod skills;
 pub mod channels;
 pub mod sovereignty;
 pub mod web_sense;
+pub mod home_life;
 mod export;
 mod deletion;
 pub mod memory;

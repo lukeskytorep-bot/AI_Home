@@ -79,6 +79,29 @@ fn valid_http_url(raw: &str) -> bool {
         && parsed.password().is_none()
 }
 
+fn is_blocked_private_host(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return true;
+    };
+    let Some(host) = parsed.host_str() else {
+        return true;
+    };
+    if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private() || v4.is_link_local() || v4.is_broadcast() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_unspecified()
+                    || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                    || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+            }
+        };
+    }
+    false
+}
+
 fn default_endpoint_for(provider: &str) -> &'static str {
     match provider {
         "searxng_local" => "http://127.0.0.1:8080/search",
@@ -795,7 +818,7 @@ impl WebSenseService {
         let url = payload["url"]
             .as_str()
             .map(str::trim)
-            .filter(|u| valid_http_url(u))
+            .filter(|u| valid_http_url(u) && !is_blocked_private_host(u))
             .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
         let max_chars = payload
             .get("maxChars")

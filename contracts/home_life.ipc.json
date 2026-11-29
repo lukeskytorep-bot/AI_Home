@@ -1,0 +1,210 @@
+{
+  "contractVersion": 1,
+  "scope": "home_life",
+  "commands": {
+    "home.overview.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "overview": {"type": "object"}
+        },
+        "required": ["profileId", "overview"],
+        "additionalProperties": false
+      }
+    },
+    "home.welcome.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "locale": {"enum": ["en", "pl"]}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "prompt": {"type": "string"},
+          "canSelfRename": {"type": "boolean"},
+          "capabilities": {"type": "object"}
+        },
+        "required": ["profileId", "prompt", "canSelfRename", "capabilities"],
+        "additionalProperties": false
+      }
+    },
+    "home.resident.rename": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "newName": {"type": "string", "minLength": 1, "maxLength": 128},
+          "initiatedBy": {"enum": ["resident", "human"]},
+          "reason": {"type": "string", "maxLength": 256}
+        },
+        "required": ["newName"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "previousName": {"type": "string"},
+          "newName": {"type": "string"},
+          "revision": {"type": "integer"}
+        },
+        "required": ["profileId", "previousName", "newName", "revision"],
+        "additionalProperties": false
+      }
+    },
+    "home.board.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.board.post": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "author": {"enum": ["human", "resident"]},
+          "body": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "replyToId": {"type": "string", "maxLength": 128},
+          "status": {"enum": ["open", "acknowledged", "replied"]}
+        },
+        "required": ["author", "body"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "item": {"type": "object"}
+        },
+        "required": ["profileId", "item"],
+        "additionalProperties": false
+      }
+    },
+    "home.desk.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.desk.write": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "fileName": {"type": "string", "minLength": 1, "maxLength": 120},
+          "content": {"type": "string", "maxLength": 262144}
+        },
+        "required": ["fileName", "content"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "file": {"type": "object"}
+        },
+        "required": ["profileId", "file"],
+        "additionalProperties": false
+      }
+    },
+    "home.bookmarks.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.bookmarks.add": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200},
+          "url": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "kind": {"enum": ["forum", "rss", "article", "agent_directory"]},
+          "notes": {"type": "string", "maxLength": 512}
+        },
+        "required": ["title", "url"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "item": {"type": "object"}
+        },
+        "required": ["profileId", "item"],
+        "additionalProperties": false
+      }
+    },
+    "home.starter_skills.ensure": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "installed": {"type": "array"},
+          "alreadyPresent": {"type": "array"}
+        },
+        "required": ["profileId", "installed", "alreadyPresent"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

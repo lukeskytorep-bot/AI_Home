@@ -17,6 +17,7 @@ import {SkillsPanel} from './SkillsPanel';
 import {AutonomyAdvisorPanel} from './AutonomyAdvisorPanel';
 import {SovereigntyPanel} from './SovereigntyPanel';
 import {WebSearchPanel} from './WebSearchPanel';
+import {HomeWindowPanel} from './HomeWindowPanel';
 import {useEffect,useState,useMemo,useRef} from 'react';import type {Preferences,Transport,KernelStatus,AppEvent} from '../domain/types';import {Client} from '../ipc/client';import {locales,themes,t,applyTheme} from '../domain/packs';
 
 type Page = 'home' | 'autonomy' | 'notes' | 'community' | 'settings' | 'activity';
@@ -26,6 +27,7 @@ export function App({transport}:{transport:Transport}){
  const client=useMemo(()=>new Client(transport),[transport]);const [prefs,setPrefs]=useState<Preferences>();const [draft,setDraft]=useState({locale:'en',themeId:'orbital',themeVariant:'light' as Preferences['themeVariant']});const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [saved,setSaved]=useState(false);const [ready,setReady]=useState(false);const [retry,setRetry]=useState(0);const revision=useRef(0);const sequence=useRef(0);// Draft ownership is independent of the last committed revision.
  const dirty=useRef(false);const edits=useRef(0);
  const [page,setPage]=useState<Page>('home');
+ const [homeView,setHomeView]=useState<'chat'|'window'>('chat');
  const [settingsTab,setSettingsTab]=useState<SettingsTab>('appearance');
  const [workspaceRefresh,refreshWorkspace]=useState(0);
  const [initial,setInitial]=useState(()=>transport.mode==='desktop'?readSetupDraft():undefined);
@@ -101,13 +103,20 @@ export function App({transport}:{transport:Transport}){
           onCancel={profiles.length>0?()=>{setInitial(undefined);setShowSetup(false);}:undefined}
           onResetDraft={()=>{setInitial(undefined);setSelection(undefined);refreshWorkspace(v=>v+1);}}
           onOpen={next=>{setSelection(next);setInitial(undefined);setShowSetup(false);setPage('home');refreshWorkspace(v=>v+1);}}/>}
-        {desktop&&ready&&profiles&&!showSetup&&<Conversations client={client} locale={locale} desktop
-          initialSelection={selection} workspaceMode refreshToken={workspaceRefresh}
-          onFinishSetup={async profileId=>{
-            const existing=await prepareExistingSetup(client,profileId,locale);
-            setInitial(existing);
-            setShowSetup(true);
-          }} onProfileChange={profileId=>setSelection(old=>old?.profileId===profileId?old:profileId?{profileId}:undefined)}/>}
+        {desktop&&ready&&profiles&&!showSetup&&<>
+          {selection?.profileId&&<div style={{display:'flex',gap:'0.4rem',marginBottom:'0.5rem'}}>
+            <button type="button" className={homeView==='chat'?'primary':undefined} onClick={()=>setHomeView('chat')}>{text('homelife.viewChat')}</button>
+            <button type="button" className={homeView==='window'?'primary':undefined} onClick={()=>setHomeView('window')}>{text('homelife.viewWindow')}</button>
+          </div>}
+          {homeView==='window'&&selection?.profileId&&<HomeWindowPanel client={client} locale={locale} desktop profileId={selection.profileId} onRenamed={()=>refreshWorkspace(v=>v+1)}/>}
+          <div hidden={homeView!=='chat'}><Conversations client={client} locale={locale} desktop
+            initialSelection={selection} workspaceMode refreshToken={workspaceRefresh}
+            onFinishSetup={async profileId=>{
+              const existing=await prepareExistingSetup(client,profileId,locale);
+              setInitial(existing);
+              setShowSetup(true);
+            }} onProfileChange={profileId=>setSelection(old=>old?.profileId===profileId?old:profileId?{profileId}:undefined)}/></div>
+        </>}
       </div>
       {page==='autonomy'&&<div className="center">
         <AutonomousWorkspace client={client} locale={locale} desktop={desktop} onBackToStandard={()=>navigate('home')}/>

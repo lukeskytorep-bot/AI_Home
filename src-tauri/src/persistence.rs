@@ -163,6 +163,9 @@ impl Store {
         // UX-6: Built-in web search (Primary + Fallback) and D/W/M API token & USD energy budgets.
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_web_search_configs (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_energy_budgets (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        // UX-7: Home Window (asynchronous Home Board and Reading Shelf bookmarks).
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_home_board (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_home_bookmarks (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         sqlx::query("PRAGMA user_version=22").execute(&mut *tx).await?;tx.commit().await?;
         let store=Self{pool,path};store.preferences().await?;Ok(store)
     }
