@@ -22,6 +22,7 @@ pub mod community_social;
 pub mod skills;
 pub mod channels;
 pub mod sovereignty;
+pub mod web_sense;
 mod export;
 mod deletion;
 pub mod memory;

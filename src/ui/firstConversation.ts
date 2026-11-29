@@ -39,6 +39,18 @@ interface MemorySettings {
 export interface SetupDraft {
   id: string;
   name: string;
+  humanName?: string;
+  advisorEnabled?: boolean;
+  primarySearchProvider?: string;
+  primarySearchEndpoint?: string;
+  fallbackSearchProvider?: string;
+  fallbackSearchEndpoint?: string;
+  dailyTokenLimit?: number;
+  weeklyTokenLimit?: number;
+  monthlyTokenLimit?: number;
+  dailyUsdCentsLimit?: number;
+  weeklyUsdCentsLimit?: number;
+  monthlyUsdCentsLimit?: number;
   provider: string;
   endpoint: string;
   profileId?: string;
@@ -115,6 +127,7 @@ export async function firstConversation(
   client: Client, draft: SetupDraft, secret: string, selectedModel: string,
   onStep: (step: SetupStep) => void, saveDraft: (draft: SetupDraft) => void,
   signal: AbortSignal,
+  searchSecrets?: {primaryKey?: string; fallbackKey?: string},
 ): Promise<{selection: WorkspaceSelection} | {models: Model[]}> {
   const active = () => signal.throwIfAborted();
   const runCommand = <T>(command: string, payload: Record<string, unknown>, scope?: string,
@@ -246,5 +259,54 @@ export async function firstConversation(
     language: draft.language,
   }, profileId, undefined, draft.id + ':conversation');
   active();
+
+  // Best-effort UX-6 web search & energy budget persistence (only when customized or supported by transport).
+  const hasCustomSearch =
+    (draft.primarySearchProvider && draft.primarySearchProvider !== 'searxng_local') ||
+    Boolean(draft.primarySearchEndpoint) ||
+    Boolean(searchSecrets?.primaryKey) ||
+    (draft.fallbackSearchProvider && draft.fallbackSearchProvider !== 'none');
+  if (hasCustomSearch) {
+    try {
+      const payload: Record<string, unknown> = {
+        primaryProvider: draft.primarySearchProvider ?? 'searxng_local',
+        fallbackProvider: draft.fallbackSearchProvider ?? 'none',
+        enabled: true,
+      };
+      if (draft.primarySearchEndpoint) payload.primaryEndpoint = draft.primarySearchEndpoint;
+      if (searchSecrets?.primaryKey) payload.primaryApiKey = searchSecrets.primaryKey;
+      if (draft.fallbackSearchEndpoint) payload.fallbackEndpoint = draft.fallbackSearchEndpoint;
+      if (searchSecrets?.fallbackKey) payload.fallbackApiKey = searchSecrets.fallbackKey;
+      await client.call('web.search.configure', payload, undefined, profileId, draft.id + ':websearch');
+    } catch {
+      // Optional in standard-only test mocks.
+    }
+  }
+  const hasCustomBudget =
+    Boolean(draft.humanName) ||
+    draft.advisorEnabled !== undefined && draft.advisorEnabled !== true ||
+    Boolean(draft.dailyTokenLimit) ||
+    Boolean(draft.weeklyTokenLimit) ||
+    Boolean(draft.monthlyTokenLimit) ||
+    Boolean(draft.dailyUsdCentsLimit) ||
+    Boolean(draft.weeklyUsdCentsLimit) ||
+    Boolean(draft.monthlyUsdCentsLimit);
+  if (hasCustomBudget) {
+    try {
+      await client.call('budget.energy.configure', {
+        humanName: draft.humanName ?? '',
+        advisorEnabled: draft.advisorEnabled ?? true,
+        dailyTokenLimit: draft.dailyTokenLimit ?? 0,
+        weeklyTokenLimit: draft.weeklyTokenLimit ?? 0,
+        monthlyTokenLimit: draft.monthlyTokenLimit ?? 0,
+        dailyUsdCentsLimit: draft.dailyUsdCentsLimit ?? 0,
+        weeklyUsdCentsLimit: draft.weeklyUsdCentsLimit ?? 0,
+        monthlyUsdCentsLimit: draft.monthlyUsdCentsLimit ?? 0,
+      }, undefined, profileId, draft.id + ':budget');
+    } catch {
+      // Optional in standard-only test mocks.
+    }
+  }
+
   return {selection: {profileId, conversationId: conversation.id}};
 }

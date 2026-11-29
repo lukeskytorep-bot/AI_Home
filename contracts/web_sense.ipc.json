@@ -1,0 +1,190 @@
+{
+  "contractVersion": 1,
+  "scope": "web_sense",
+  "commands": {
+    "web.search.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "exists": {"type": "boolean"},
+          "config": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "exists", "config"],
+        "additionalProperties": false
+      }
+    },
+    "web.search.configure": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "primaryProvider": {
+            "enum": [
+              "searxng_local",
+              "google_grounding",
+              "brave_search",
+              "openrouter_search",
+              "venice_search",
+              "tavily_search"
+            ]
+          },
+          "primaryEndpoint": {"type": "string", "maxLength": 1024},
+          "primaryApiKey": {"type": "string", "maxLength": 2048},
+          "fallbackProvider": {
+            "enum": [
+              "none",
+              "searxng_local",
+              "google_grounding",
+              "brave_search",
+              "openrouter_search",
+              "venice_search",
+              "tavily_search"
+            ]
+          },
+          "fallbackEndpoint": {"type": "string", "maxLength": 1024},
+          "fallbackApiKey": {"type": "string", "maxLength": 2048},
+          "enabled": {"type": "boolean"}
+        },
+        "required": ["primaryProvider"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "config": {"type": "object"}
+        },
+        "required": ["profileId", "config"],
+        "additionalProperties": false
+      }
+    },
+    "web.search.query": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 512},
+          "maxResults": {"type": "integer", "minimum": 1, "maximum": 10}
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "query": {"type": "string"},
+          "providerUsed": {"type": "string"},
+          "usedFallback": {"type": "boolean"},
+          "shieldStatus": {"enum": ["clean", "quarantined"]},
+          "results": {"type": "array"}
+        },
+        "required": ["profileId", "query", "providerUsed", "usedFallback", "shieldStatus", "results"],
+        "additionalProperties": false
+      }
+    },
+    "web.fetch.read": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "minLength": 1, "maxLength": 2048},
+          "maxChars": {"type": "integer", "minimum": 256, "maximum": 65536}
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "url": {"type": "string"},
+          "httpStatus": {"type": "integer"},
+          "title": {"type": "string"},
+          "text": {"type": "string"},
+          "links": {"type": "array"},
+          "shieldStatus": {"enum": ["clean", "quarantined"]},
+          "advisorNotes": {"type": "array"}
+        },
+        "required": ["profileId", "url", "httpStatus", "title", "text", "links", "shieldStatus", "advisorNotes"],
+        "additionalProperties": false
+      }
+    },
+    "budget.energy.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "budget": {"type": "object"}
+        },
+        "required": ["profileId", "budget"],
+        "additionalProperties": false
+      }
+    },
+    "budget.energy.configure": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "humanName": {"type": "string", "maxLength": 128},
+          "advisorEnabled": {"type": "boolean"},
+          "dailyTokenLimit": {"type": "integer", "minimum": 0, "maximum": 1000000000},
+          "weeklyTokenLimit": {"type": "integer", "minimum": 0, "maximum": 5000000000},
+          "monthlyTokenLimit": {"type": "integer", "minimum": 0, "maximum": 20000000000},
+          "dailyUsdCentsLimit": {"type": "integer", "minimum": 0, "maximum": 10000000},
+          "weeklyUsdCentsLimit": {"type": "integer", "minimum": 0, "maximum": 50000000},
+          "monthlyUsdCentsLimit": {"type": "integer", "minimum": 0, "maximum": 200000000}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "budget": {"type": "object"}
+        },
+        "required": ["profileId", "budget"],
+        "additionalProperties": false
+      }
+    },
+    "budget.energy.record": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "tokensUsed": {"type": "integer", "minimum": 0, "maximum": 100000000},
+          "usdCentsUsed": {"type": "integer", "minimum": 0, "maximum": 1000000},
+          "exactFromProvider": {"type": "boolean"},
+          "source": {"type": "string", "maxLength": 64}
+        },
+        "required": ["tokensUsed"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "budget": {"type": "object"}
+        },
+        "required": ["profileId", "budget"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

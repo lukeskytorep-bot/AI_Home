@@ -3,6 +3,7 @@ import {t} from '../domain/packs';
 import type {Client} from '../ipc/client';
 import {firstConversation, readSetupDraft, providers, setupStorageKey,
   type Model, type SetupDraft, type SetupStep, type WorkspaceSelection} from './firstConversation';
+import {SearchHelpModal, type WebSearchProvider} from './WebSearchPanel';
 
 export function FirstConversation({client, locale, initial, onOpen, onCancel, onResetDraft}: {
   client: Client;
@@ -28,6 +29,26 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   const [checkedEndpoint, setCheckedEndpoint] = useState(initial?.endpoint ?? '');
   const password = useRef<HTMLInputElement>(null);
 
+  // UX-6: Web search (Primary + Fallback), Advisor toggle, human name, and optional D/W/M energy budget.
+  const [primarySearchProvider, setPrimarySearchProvider] = useState<WebSearchProvider>(
+    (initial?.primarySearchProvider as WebSearchProvider) ?? 'searxng_local',
+  );
+  const [primarySearchKey, setPrimarySearchKey] = useState('');
+  const [fallbackSearchProvider, setFallbackSearchProvider] = useState<'none' | WebSearchProvider>(
+    (initial?.fallbackSearchProvider as 'none' | WebSearchProvider) ?? 'none',
+  );
+  const [fallbackSearchKey, setFallbackSearchKey] = useState('');
+  const [showSearchHelp, setShowSearchHelp] = useState(false);
+
+  const [humanName, setHumanName] = useState(initial?.humanName ?? '');
+  const [advisorEnabled, setAdvisorEnabled] = useState(initial?.advisorEnabled ?? true);
+  const [dailyTokenLimit, setDailyTokenLimit] = useState(String(initial?.dailyTokenLimit ?? 0));
+  const [weeklyTokenLimit, setWeeklyTokenLimit] = useState(String(initial?.weeklyTokenLimit ?? 0));
+  const [monthlyTokenLimit, setMonthlyTokenLimit] = useState(String(initial?.monthlyTokenLimit ?? 0));
+  const [dailyUsdCentsLimit, setDailyUsdCentsLimit] = useState(String(initial?.dailyUsdCentsLimit ?? 0));
+  const [weeklyUsdCentsLimit, setWeeklyUsdCentsLimit] = useState(String(initial?.weeklyUsdCentsLimit ?? 0));
+  const [monthlyUsdCentsLimit, setMonthlyUsdCentsLimit] = useState(String(initial?.monthlyUsdCentsLimit ?? 0));
+
   useEffect(() => () => {
     task.current?.abort();
     task.current = undefined;
@@ -40,6 +61,9 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         return !q || m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
       })
     : undefined;
+
+  const primarySearchNeedsKey = primarySearchProvider !== 'searxng_local';
+  const primarySearchReady = !primarySearchNeedsKey || Boolean(primarySearchKey.trim());
 
   async function discardDraft() {
     if (task.current) return;
@@ -71,7 +95,7 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (task.current || !name.trim() || (models && !model)) return;
+    if (task.current || !name.trim() || !primarySearchReady || (models && !model)) return;
     setError('');
     setFailedStep(undefined);
     if (new TextEncoder().encode(name.trim()).length > 256) {
@@ -109,14 +133,43 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
       setStarted(true);
     };
     try {
-      const draft = saved.current ? {...saved.current, provider, endpoint: url} : {
-        id: crypto.randomUUID(), name: name.trim(), provider, endpoint: url, language: locale === 'pl' ? 'pl' as const : 'en' as const,
+      const baseDraft = saved.current ? {...saved.current, provider, endpoint: url} : {
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        provider,
+        endpoint: url,
+        language: locale === 'pl' ? 'pl' as const : 'en' as const,
+      };
+      const draft: SetupDraft = {
+        ...baseDraft,
+        humanName: humanName.trim() || undefined,
+        advisorEnabled,
+        primarySearchProvider,
+        fallbackSearchProvider,
+        dailyTokenLimit: Number.parseInt(dailyTokenLimit, 10) || 0,
+        weeklyTokenLimit: Number.parseInt(weeklyTokenLimit, 10) || 0,
+        monthlyTokenLimit: Number.parseInt(monthlyTokenLimit, 10) || 0,
+        dailyUsdCentsLimit: Number.parseInt(dailyUsdCentsLimit, 10) || 0,
+        weeklyUsdCentsLimit: Number.parseInt(weeklyUsdCentsLimit, 10) || 0,
+        monthlyUsdCentsLimit: Number.parseInt(monthlyUsdCentsLimit, 10) || 0,
       };
       saveDraft(draft);
-      const result = await firstConversation(client, draft, secret, model, next => {
-        currentStep = next;
-        setStep(next);
-      }, saveDraft, controller.signal);
+      const result = await firstConversation(
+        client,
+        draft,
+        secret,
+        model,
+        next => {
+          currentStep = next;
+          setStep(next);
+        },
+        saveDraft,
+        controller.signal,
+        {
+          primaryKey: primarySearchKey.trim() || undefined,
+          fallbackKey: fallbackSearchKey.trim() || undefined,
+        },
+      );
       if (password.current) password.current.value = '';
       setCheckedEndpoint(url);
       if ('models' in result) {
@@ -151,12 +204,14 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
     </ol>
     <h1 id="first-conversation-title">{text('onboarding.title')}</h1>
     <p className="muted">{text('onboarding.body')}</p>
+    {showSearchHelp && <SearchHelpModal locale={locale} onClose={() => setShowSearchHelp(false)} />}
     <form onSubmit={event => void submit(event)}>
       <fieldset disabled={Boolean(step)}>
         <label>{text('onboarding.name')}
           <input value={name} maxLength={256} required readOnly={started||Boolean(initial?.profileId)}
             onChange={e => setName(e.target.value)} />
         </label>
+        <p className="muted field-hint">{text('onboarding.nameCanChangeHint')}</p>
         <label>{text('config.provider')}
           <select value={provider} disabled={started||Boolean(initial?.existingConnectionId)} onChange={e => {
             setProvider(e.target.value);
@@ -179,6 +234,98 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
           </label>
           <p className="muted field-hint">{text('onboarding.keyHint')}</p>
         </>}
+
+        {!models && (
+          <div className="panel-card" style={{marginTop: '0.75rem'}}>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'}}>
+              <strong>{text('websearch.onboardingTitle')}</strong>
+              <button type="button" onClick={() => setShowSearchHelp(v => !v)}>
+                ? {text('websearch.helpButton')}
+              </button>
+            </div>
+            <p className="muted field-hint">{text('websearch.onboardingHint')}</p>
+            <label>
+              {text('websearch.primaryProvider')}
+              <select value={primarySearchProvider} onChange={e => setPrimarySearchProvider(e.target.value as WebSearchProvider)}>
+                <option value="searxng_local">{text('websearch.provider.searxng_local')}</option>
+                <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
+                <option value="brave_search">{text('websearch.provider.brave_search')}</option>
+                <option value="openrouter_search">{text('websearch.provider.openrouter_search')}</option>
+                <option value="venice_search">{text('websearch.provider.venice_search')}</option>
+                <option value="tavily_search">{text('websearch.provider.tavily_search')}</option>
+              </select>
+            </label>
+            {primarySearchNeedsKey && (
+              <label>
+                {text('websearch.apiKey')}
+                <input
+                  type="text"
+                  autoComplete="off"
+                  value={primarySearchKey}
+                  onChange={e => setPrimarySearchKey(e.target.value)}
+                  placeholder="API Key…"
+                />
+              </label>
+            )}
+
+            <details style={{marginTop: '0.5rem'}}>
+              <summary className="muted" style={{cursor: 'pointer'}}>{text('onboarding.advancedTitle')}</summary>
+              <div className="fields" style={{marginTop: '0.5rem'}}>
+                <label>
+                  {text('budget.humanName')}
+                  <input type="text" value={humanName} maxLength={128} onChange={e => setHumanName(e.target.value)} />
+                </label>
+                <label className="checkbox-inline">
+                  <input type="checkbox" checked={advisorEnabled} onChange={e => setAdvisorEnabled(e.target.checked)} />
+                  {text('budget.advisorToggle')}
+                </label>
+                <label>
+                  {text('websearch.fallbackProvider')}
+                  <select value={fallbackSearchProvider} onChange={e => setFallbackSearchProvider(e.target.value as 'none' | WebSearchProvider)}>
+                    <option value="none">{text('websearch.provider.none')}</option>
+                    <option value="searxng_local">{text('websearch.provider.searxng_local')}</option>
+                    <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
+                    <option value="brave_search">{text('websearch.provider.brave_search')}</option>
+                    <option value="openrouter_search">{text('websearch.provider.openrouter_search')}</option>
+                    <option value="venice_search">{text('websearch.provider.venice_search')}</option>
+                    <option value="tavily_search">{text('websearch.provider.tavily_search')}</option>
+                  </select>
+                </label>
+                {fallbackSearchProvider !== 'none' && fallbackSearchProvider !== 'searxng_local' && (
+                  <label>
+                    {text('websearch.fallbackApiKey')}
+                    <input type="text" autoComplete="off" value={fallbackSearchKey} onChange={e => setFallbackSearchKey(e.target.value)} />
+                  </label>
+                )}
+                <label>
+                  {text('budget.dailyTokens')}
+                  <input type="number" min={0} value={dailyTokenLimit} onChange={e => setDailyTokenLimit(e.target.value)} />
+                </label>
+                <label>
+                  {text('budget.weeklyTokens')}
+                  <input type="number" min={0} value={weeklyTokenLimit} onChange={e => setWeeklyTokenLimit(e.target.value)} />
+                </label>
+                <label>
+                  {text('budget.monthlyTokens')}
+                  <input type="number" min={0} value={monthlyTokenLimit} onChange={e => setMonthlyTokenLimit(e.target.value)} />
+                </label>
+                <label>
+                  {text('budget.dailyUsdCents')}
+                  <input type="number" min={0} value={dailyUsdCentsLimit} onChange={e => setDailyUsdCentsLimit(e.target.value)} />
+                </label>
+                <label>
+                  {text('budget.weeklyUsdCents')}
+                  <input type="number" min={0} value={weeklyUsdCentsLimit} onChange={e => setWeeklyUsdCentsLimit(e.target.value)} />
+                </label>
+                <label>
+                  {text('budget.monthlyUsdCents')}
+                  <input type="number" min={0} value={monthlyUsdCentsLimit} onChange={e => setMonthlyUsdCentsLimit(e.target.value)} />
+                </label>
+              </div>
+            </details>
+          </div>
+        )}
+
         {models && <>
           <p role="status" className="autonomous-status-banner">{text('onboarding.modelsLoaded')}</p>
           {models.length > 5 && <label>{text('onboarding.filterModels')}
@@ -199,7 +346,7 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
           </label>
         </>}
         <div className="first-conversation-actions">
-          <button className="primary" disabled={!name.trim() || Boolean(models && !model)}>{text('onboarding.start')}</button>
+          <button className="primary" disabled={!name.trim() || !primarySearchReady || Boolean(models && !model)}>{text('onboarding.start')}</button>
           {(started || Boolean(initial?.profileId)) && <button type="button" onClick={() => void discardDraft()}>{text('onboarding.resetDraft')}</button>}
           {onCancel && <button type="button" onClick={() => { localStorage.removeItem(setupStorageKey); onCancel(); }}>{text('onboarding.cancel')}</button>}
         </div>

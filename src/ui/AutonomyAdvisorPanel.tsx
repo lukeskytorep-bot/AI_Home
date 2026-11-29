@@ -18,6 +18,27 @@ interface AdvisorReviewResult {
   skill: {id: string; name: string; source: string; enabled: boolean} | null;
 }
 
+interface EnergyBudgetView {
+  humanName: string;
+  advisorEnabled: boolean;
+  dailyTokenLimit: number;
+  weeklyTokenLimit: number;
+  monthlyTokenLimit: number;
+  dailyUsdCentsLimit: number;
+  weeklyUsdCentsLimit: number;
+  monthlyUsdCentsLimit: number;
+  dailyTokensUsed: number;
+  weeklyTokensUsed: number;
+  monthlyTokensUsed: number;
+  dailyUsdCentsUsed: number;
+  weeklyUsdCentsUsed: number;
+  monthlyUsdCentsUsed: number;
+  dailyRemainingPct: number | null;
+  weeklyRemainingPct: number | null;
+  monthlyRemainingPct: number | null;
+  lastUsageExact: boolean;
+}
+
 const ALL_CAPABILITIES = [
   'read_context',
   'draft_only',
@@ -47,6 +68,17 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [review, setReview] = useState<AdvisorReviewResult | null>(null);
+
+  const [budget, setBudget] = useState<EnergyBudgetView | null>(null);
+  const [humanName, setHumanName] = useState('');
+  const [advisorEnabled, setAdvisorEnabled] = useState(true);
+  const [dailyTokens, setDailyTokens] = useState('0');
+  const [weeklyTokens, setWeeklyTokens] = useState('0');
+  const [monthlyTokens, setMonthlyTokens] = useState('0');
+  const [dailyUsdCents, setDailyUsdCents] = useState('0');
+  const [weeklyUsdCents, setWeeklyUsdCents] = useState('0');
+  const [monthlyUsdCents, setMonthlyUsdCents] = useState('0');
+  const [budgetSaved, setBudgetSaved] = useState(false);
 
   useEffect(() => {
     if (!desktop) return;
@@ -95,6 +127,7 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
     if (!desktop || !profileId) return;
     let active = true;
     setPolicySaved(false);
+    setBudgetSaved(false);
     setReview(null);
     void client.call<{policy: {autonomyLevel?: AutonomyLevel; allowedAutoCapabilities?: string[]}}>(
       'skills.autonomy.policy.get',
@@ -113,8 +146,52 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
     }).catch(() => {
       // Fallback to safe defaults if mock transport does not implement autonomy policy yet.
     });
+    void client.call<{budget: EnergyBudgetView}>('budget.energy.get', {}, undefined, profileId).then(res => {
+      if (!active || !res.ok) return;
+      const b = res.result.budget;
+      setBudget(b);
+      setHumanName(b.humanName ?? '');
+      setAdvisorEnabled(b.advisorEnabled ?? true);
+      setDailyTokens(String(b.dailyTokenLimit ?? 0));
+      setWeeklyTokens(String(b.weeklyTokenLimit ?? 0));
+      setMonthlyTokens(String(b.monthlyTokenLimit ?? 0));
+      setDailyUsdCents(String(b.dailyUsdCentsLimit ?? 0));
+      setWeeklyUsdCents(String(b.weeklyUsdCentsLimit ?? 0));
+      setMonthlyUsdCents(String(b.monthlyUsdCentsLimit ?? 0));
+    }).catch(() => {
+      // Optional UX-6 budget in older mocks.
+    });
     return () => { active = false; };
   }, [client, desktop, profileId]);
+
+  async function saveBudget() {
+    if (!desktop || !profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setBudgetSaved(false);
+    try {
+      const r = await client.call<{budget: EnergyBudgetView}>('budget.energy.configure', {
+        humanName: humanName.trim(),
+        advisorEnabled,
+        dailyTokenLimit: Number.parseInt(dailyTokens, 10) || 0,
+        weeklyTokenLimit: Number.parseInt(weeklyTokens, 10) || 0,
+        monthlyTokenLimit: Number.parseInt(monthlyTokens, 10) || 0,
+        dailyUsdCentsLimit: Number.parseInt(dailyUsdCents, 10) || 0,
+        weeklyUsdCentsLimit: Number.parseInt(weeklyUsdCents, 10) || 0,
+        monthlyUsdCentsLimit: Number.parseInt(monthlyUsdCents, 10) || 0,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setBudget(r.result.budget);
+        setBudgetSaved(true);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function savePolicy() {
     if (!desktop || !profileId || busy) return;
@@ -228,6 +305,52 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
             {text('advisor.savePolicy')}
           </button>
           {policySaved && <span role="status" className="muted">{text('advisor.policySaved')}</span>}
+        </div>
+      </div>
+
+      <div className="autonomous-card">
+        <h3>{text('budget.title')}</h3>
+        <p className="muted">{text('budget.subtitle')}</p>
+        {budget && (
+          <div className="muted" style={{marginBottom: '0.75rem'}}>
+            <strong>{text('budget.remainingTitle')}:</strong>{' '}
+            {text('budget.day')}: {budget.dailyRemainingPct !== null ? `${budget.dailyRemainingPct}%` : '∞'} ({budget.dailyTokensUsed} tok / ${(budget.dailyUsdCentsUsed / 100).toFixed(2)}) ·{' '}
+            {text('budget.week')}: {budget.weeklyRemainingPct !== null ? `${budget.weeklyRemainingPct}%` : '∞'} ({budget.weeklyTokensUsed} tok / ${(budget.weeklyUsdCentsUsed / 100).toFixed(2)}) ·{' '}
+            {text('budget.month')}: {budget.monthlyRemainingPct !== null ? `${budget.monthlyRemainingPct}%` : '∞'} ({budget.monthlyTokensUsed} tok / ${(budget.monthlyUsdCentsUsed / 100).toFixed(2)})
+          </div>
+        )}
+        <div className="fields">
+          <label>{text('budget.humanName')}
+            <input value={humanName} maxLength={128} onChange={e => setHumanName(e.target.value)} />
+          </label>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={advisorEnabled} onChange={e => setAdvisorEnabled(e.target.checked)} />
+            <span>{text('budget.advisorToggle')}</span>
+          </label>
+          <label>{text('budget.dailyTokens')}
+            <input type="number" min={0} value={dailyTokens} onChange={e => setDailyTokens(e.target.value)} />
+          </label>
+          <label>{text('budget.weeklyTokens')}
+            <input type="number" min={0} value={weeklyTokens} onChange={e => setWeeklyTokens(e.target.value)} />
+          </label>
+          <label>{text('budget.monthlyTokens')}
+            <input type="number" min={0} value={monthlyTokens} onChange={e => setMonthlyTokens(e.target.value)} />
+          </label>
+          <label>{text('budget.dailyUsdCents')}
+            <input type="number" min={0} value={dailyUsdCents} onChange={e => setDailyUsdCents(e.target.value)} />
+          </label>
+          <label>{text('budget.weeklyUsdCents')}
+            <input type="number" min={0} value={weeklyUsdCents} onChange={e => setWeeklyUsdCents(e.target.value)} />
+          </label>
+          <label>{text('budget.monthlyUsdCents')}
+            <input type="number" min={0} value={monthlyUsdCents} onChange={e => setMonthlyUsdCents(e.target.value)} />
+          </label>
+        </div>
+        <div className="actions-row" style={{marginTop: '0.5rem'}}>
+          <button type="button" className="primary" disabled={!profileId || busy} onClick={() => void saveBudget()}>
+            {text('budget.save')}
+          </button>
+          {budgetSaved && <span role="status" className="muted">{text('budget.saved')}</span>}
         </div>
       </div>
 

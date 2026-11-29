@@ -8,6 +8,7 @@ import {AutonomyAdvisorPanel} from '../src/ui/AutonomyAdvisorPanel';
 import {McpPanel} from '../src/ui/McpPanel';
 import {ChannelsPanel} from '../src/ui/ChannelsPanel';
 import {SovereigntyPanel} from '../src/ui/SovereigntyPanel';
+import {WebSearchPanel} from '../src/ui/WebSearchPanel';
 import {App} from '../src/ui/App';
 import {browserTransport} from '../src/ipc/browser';
 
@@ -198,6 +199,73 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
             },
           };
           break;
+        case 'web.search.get':
+          result = {profileId: 'p1', exists: false, config: null};
+          break;
+        case 'web.search.configure':
+          result = {
+            profileId: 'p1',
+            config: {
+              primaryProvider: r.payload.primaryProvider,
+              primaryEndpoint: r.payload.primaryEndpoint ?? 'http://127.0.0.1:8080/search',
+              hasPrimaryKey: Boolean(r.payload.primaryApiKey),
+              fallbackProvider: r.payload.fallbackProvider ?? 'none',
+              fallbackEndpoint: r.payload.fallbackEndpoint ?? '',
+              hasFallbackKey: Boolean(r.payload.fallbackApiKey),
+              enabled: true,
+            },
+          };
+          break;
+        case 'budget.energy.get':
+          result = {
+            profileId: 'p1',
+            budget: {
+              humanName: 'Tomek',
+              advisorEnabled: true,
+              dailyTokenLimit: 100000,
+              weeklyTokenLimit: 500000,
+              monthlyTokenLimit: 2000000,
+              dailyUsdCentsLimit: 100,
+              weeklyUsdCentsLimit: 500,
+              monthlyUsdCentsLimit: 2000,
+              dailyTokensUsed: 10000,
+              weeklyTokensUsed: 20000,
+              monthlyTokensUsed: 50000,
+              dailyUsdCentsUsed: 10,
+              weeklyUsdCentsUsed: 20,
+              monthlyUsdCentsUsed: 50,
+              dailyRemainingPct: 90,
+              weeklyRemainingPct: 96,
+              monthlyRemainingPct: 97,
+              lastUsageExact: true,
+            },
+          };
+          break;
+        case 'budget.energy.configure':
+          result = {
+            profileId: 'p1',
+            budget: {
+              humanName: r.payload.humanName ?? 'Tomek',
+              advisorEnabled: r.payload.advisorEnabled ?? true,
+              dailyTokenLimit: r.payload.dailyTokenLimit ?? 100000,
+              weeklyTokenLimit: r.payload.weeklyTokenLimit ?? 500000,
+              monthlyTokenLimit: r.payload.monthlyTokenLimit ?? 2000000,
+              dailyUsdCentsLimit: r.payload.dailyUsdCentsLimit ?? 100,
+              weeklyUsdCentsLimit: r.payload.weeklyUsdCentsLimit ?? 500,
+              monthlyUsdCentsLimit: r.payload.monthlyUsdCentsLimit ?? 2000,
+              dailyTokensUsed: 10000,
+              weeklyTokensUsed: 20000,
+              monthlyTokensUsed: 50000,
+              dailyUsdCentsUsed: 10,
+              weeklyUsdCentsUsed: 20,
+              monthlyUsdCentsUsed: 50,
+              dailyRemainingPct: 90,
+              weeklyRemainingPct: 96,
+              monthlyRemainingPct: 97,
+              lastUsageExact: true,
+            },
+          };
+          break;
         case 'skills.advisor.review':
           result = {
             profileId: 'p1',
@@ -225,6 +293,11 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   await act(async () => savePolBtn.click());
   expect(requests.some(r => r.command === 'skills.autonomy.policy.set' && r.payload.autonomyLevel === 'autonomous_advisor')).toBe(true);
 
+  const saveBudBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save energy budget')!;
+  await act(async () => saveBudBtn.click());
+  expect(requests.some(r => r.command === 'budget.energy.configure')).toBe(true);
+  expect(host.textContent).toContain('Energy budget saved.');
+
   const nameInput = host.querySelector<HTMLInputElement>('form input:not([type=checkbox]):not([type=radio])')!;
   const instrArea = host.querySelector<HTMLTextAreaElement>('form textarea')!;
   await act(async () => {
@@ -246,6 +319,17 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   await act(async () => searxBtn.click());
   const endpointInput = host.querySelector<HTMLInputElement>('input[type="url"]')!;
   expect(endpointInput.value).toBe('http://127.0.0.1:8080/mcp');
+
+  // Test WebSearchPanel ? Help modal and saving primary+fallback search config.
+  await act(async () => root.render(<WebSearchPanel client={client} locale="en" desktop initialProfileId="p1"/>));
+  const helpBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Help & where to get keys'))!;
+  await act(async () => helpBtn.click());
+  expect(host.textContent).toContain('Google AI Studio (Gemini Grounding)');
+  expect(host.textContent).toContain('Brave Search API');
+  const saveSearchBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save web search settings')!;
+  await act(async () => saveSearchBtn.click());
+  expect(requests.some(r => r.command === 'web.search.configure')).toBe(true);
+  expect(host.textContent).toContain('Web search settings saved.');
 
   // Test ChannelsPanel P-256 Passport creation.
   await act(async () => root.render(<ChannelsPanel client={client} locale="en" desktop profileId="p1"/>));

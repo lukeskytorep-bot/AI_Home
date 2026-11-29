@@ -16,6 +16,7 @@ import {McpPanel} from './McpPanel';
 import {SkillsPanel} from './SkillsPanel';
 import {AutonomyAdvisorPanel} from './AutonomyAdvisorPanel';
 import {SovereigntyPanel} from './SovereigntyPanel';
+import {WebSearchPanel} from './WebSearchPanel';
 import {useEffect,useState,useMemo,useRef} from 'react';import type {Preferences,Transport,KernelStatus,AppEvent} from '../domain/types';import {Client} from '../ipc/client';import {locales,themes,t,applyTheme} from '../domain/packs';
 
 type Page = 'home' | 'autonomy' | 'notes' | 'community' | 'settings' | 'activity';
@@ -144,6 +145,7 @@ export function App({transport}:{transport:Transport}){
             <p className="muted">{text('senses.subtitle')}</p>
             <InnateSensesBar locale={locale}/>
           </section>
+          <WebSearchPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
           <McpPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
         </>}
         {settingsTab==='skills'&&<SkillsPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
