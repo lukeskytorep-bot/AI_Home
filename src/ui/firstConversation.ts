@@ -43,8 +43,12 @@ export interface SetupDraft {
   advisorEnabled?: boolean;
   primarySearchProvider?: string;
   primarySearchEndpoint?: string;
+  reusePrimarySearchKey?: boolean;
   fallbackSearchProvider?: string;
   fallbackSearchEndpoint?: string;
+  reuseFallbackSearchKey?: boolean;
+  startAutonomously?: boolean;
+  preferredIntervalMinutes?: number;
   dailyTokenLimit?: number;
   weeklyTokenLimit?: number;
   monthlyTokenLimit?: number;
@@ -264,6 +268,7 @@ export async function firstConversation(
   const hasCustomSearch =
     (draft.primarySearchProvider && draft.primarySearchProvider !== 'searxng_local') ||
     Boolean(draft.primarySearchEndpoint) ||
+    Boolean(draft.reusePrimarySearchKey) ||
     Boolean(searchSecrets?.primaryKey) ||
     (draft.fallbackSearchProvider && draft.fallbackSearchProvider !== 'none');
   if (hasCustomSearch) {
@@ -275,8 +280,10 @@ export async function firstConversation(
       };
       if (draft.primarySearchEndpoint) payload.primaryEndpoint = draft.primarySearchEndpoint;
       if (searchSecrets?.primaryKey) payload.primaryApiKey = searchSecrets.primaryKey;
+      else if (draft.reusePrimarySearchKey) payload.reuseProfileKey = true;
       if (draft.fallbackSearchEndpoint) payload.fallbackEndpoint = draft.fallbackSearchEndpoint;
       if (searchSecrets?.fallbackKey) payload.fallbackApiKey = searchSecrets.fallbackKey;
+      else if (draft.reuseFallbackSearchKey) payload.reuseFallbackProfileKey = true;
       await client.call('web.search.configure', payload, undefined, profileId, draft.id + ':websearch');
     } catch {
       // Optional in standard-only test mocks.
@@ -303,6 +310,26 @@ export async function firstConversation(
         weeklyUsdCentsLimit: draft.weeklyUsdCentsLimit ?? 0,
         monthlyUsdCentsLimit: draft.monthlyUsdCentsLimit ?? 0,
       }, undefined, profileId, draft.id + ':budget');
+    } catch {
+      // Optional in standard-only test mocks.
+    }
+  }
+
+  // UX-9: If the user chose to start the Resident in Autonomous Home Director mode, enable rhythm & trigger First Arrival Cycle.
+  if (draft.startAutonomously) {
+    try {
+      await client.call('home.initiative.set', {
+        selfInitiativeEnabled: true,
+        preferredIntervalMinutes: draft.preferredIntervalMinutes ?? 45,
+        allowWebExploration: true,
+        allowForumDiscovery: true,
+        allowBoardOutreach: true,
+        respectEnergyBudget: true,
+      }, undefined, profileId, draft.id + ':init');
+      await client.call('home.initiative.run_cycle', {
+        force: true,
+        locale: draft.language,
+      }, undefined, profileId, draft.id + ':init-cycle0');
     } catch {
       // Optional in standard-only test mocks.
     }

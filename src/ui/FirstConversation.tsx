@@ -9,7 +9,7 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   client: Client;
   locale: string;
   initial?: SetupDraft;
-  onOpen: (selection: WorkspaceSelection) => void;
+  onOpen: (selection: WorkspaceSelection, startedAutonomously?: boolean) => void;
   onCancel?: () => void;
   onResetDraft?: () => void;
 }) {
@@ -29,16 +29,27 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   const [checkedEndpoint, setCheckedEndpoint] = useState(initial?.endpoint ?? '');
   const password = useRef<HTMLInputElement>(null);
 
-  // UX-6: Web search (Primary + Fallback), Advisor toggle, human name, and optional D/W/M energy budget.
+  // UX-6 / UX-9: Web search (Primary + Fallback with automatic key reuse & masked inputs),
+  // Advisor toggle, human name, optional D/W/M energy budget, and Autonomous Home Director start.
+  const defaultSearchForProvider = (prov: string, ep: string): WebSearchProvider => {
+    if (prov === 'google') return 'google_grounding';
+    if (prov === 'openrouter') return 'openrouter_search';
+    if (prov === 'custom_openai' && ep.toLowerCase().includes('venice')) return 'venice_search';
+    return 'searxng_local';
+  };
   const [primarySearchProvider, setPrimarySearchProvider] = useState<WebSearchProvider>(
     (initial?.primarySearchProvider as WebSearchProvider) ?? 'searxng_local',
   );
+  const [searchTouched, setSearchTouched] = useState(Boolean(initial?.primarySearchProvider));
   const [primarySearchKey, setPrimarySearchKey] = useState('');
   const [fallbackSearchProvider, setFallbackSearchProvider] = useState<'none' | WebSearchProvider>(
     (initial?.fallbackSearchProvider as 'none' | WebSearchProvider) ?? 'none',
   );
   const [fallbackSearchKey, setFallbackSearchKey] = useState('');
   const [showSearchHelp, setShowSearchHelp] = useState(false);
+
+  const [startAutonomously, setStartAutonomously] = useState(initial?.startAutonomously ?? false);
+  const [preferredIntervalMinutes, setPreferredIntervalMinutes] = useState(String(initial?.preferredIntervalMinutes ?? 45));
 
   const [humanName, setHumanName] = useState(initial?.humanName ?? '');
   const [advisorEnabled, setAdvisorEnabled] = useState(initial?.advisorEnabled ?? true);
@@ -62,8 +73,18 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
       })
     : undefined;
 
+  const canReusePrimaryKey =
+    (provider === 'google' && primarySearchProvider === 'google_grounding') ||
+    (provider === 'openrouter' && primarySearchProvider === 'openrouter_search') ||
+    (provider === 'custom_openai' && endpoint.toLowerCase().includes('venice') && primarySearchProvider === 'venice_search');
+
+  const canReuseFallbackKey =
+    (provider === 'google' && fallbackSearchProvider === 'google_grounding') ||
+    (provider === 'openrouter' && fallbackSearchProvider === 'openrouter_search') ||
+    (provider === 'custom_openai' && endpoint.toLowerCase().includes('venice') && fallbackSearchProvider === 'venice_search');
+
   const primarySearchNeedsKey = primarySearchProvider !== 'searxng_local';
-  const primarySearchReady = !primarySearchNeedsKey || Boolean(primarySearchKey.trim());
+  const primarySearchReady = !primarySearchNeedsKey || canReusePrimaryKey || Boolean(primarySearchKey.trim());
 
   async function discardDraft() {
     if (task.current) return;
@@ -144,8 +165,12 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         ...baseDraft,
         humanName: humanName.trim() || undefined,
         advisorEnabled,
-        primarySearchProvider,
+        primarySearchProvider: searchTouched ? primarySearchProvider : undefined,
+        reusePrimarySearchKey: searchTouched && canReusePrimaryKey && !primarySearchKey.trim() ? true : undefined,
         fallbackSearchProvider,
+        reuseFallbackSearchKey: canReuseFallbackKey && !fallbackSearchKey.trim() ? true : undefined,
+        startAutonomously: startAutonomously || undefined,
+        preferredIntervalMinutes: startAutonomously ? (Number.parseInt(preferredIntervalMinutes, 10) || 45) : undefined,
         dailyTokenLimit: Number.parseInt(dailyTokenLimit, 10) || 0,
         weeklyTokenLimit: Number.parseInt(weeklyTokenLimit, 10) || 0,
         monthlyTokenLimit: Number.parseInt(monthlyTokenLimit, 10) || 0,
@@ -171,6 +196,8 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         },
       );
       if (password.current) password.current.value = '';
+      setPrimarySearchKey('');
+      setFallbackSearchKey('');
       setCheckedEndpoint(url);
       if ('models' in result) {
         setModels(result.models);
@@ -178,7 +205,7 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         setModel('');
       } else {
         localStorage.removeItem(setupStorageKey);
-        onOpen(result.selection);
+        onOpen(result.selection, startAutonomously);
       }
     } catch (e) {
       if (!controller.signal.aborted) {
@@ -214,7 +241,13 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         <p className="muted field-hint">{text('onboarding.nameCanChangeHint')}</p>
         <label>{text('config.provider')}
           <select value={provider} disabled={started||Boolean(initial?.existingConnectionId)} onChange={e => {
-            setProvider(e.target.value);
+            const nextProv = e.target.value;
+            setProvider(nextProv);
+            if (!searchTouched) {
+              const autoSearch = defaultSearchForProvider(nextProv, endpoint);
+              setPrimarySearchProvider(autoSearch);
+              if (autoSearch !== 'searxng_local') setSearchTouched(true);
+            }
             if (password.current) password.current.value = '';
           }}>
             {Object.entries(providers).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
@@ -223,7 +256,11 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         {provider === 'custom_openai' && <label>{text('config.endpoint')}
           <input type="url" value={endpoint} maxLength={1024} required readOnly={Boolean(initial?.existingConnectionId)}
             placeholder="https://…/v1" onChange={e => {
-              setEndpoint(e.target.value);
+              const nextEp = e.target.value;
+              setEndpoint(nextEp);
+              if (!searchTouched) {
+                setPrimarySearchProvider(defaultSearchForProvider(provider, nextEp));
+              }
               setModels(undefined);
               setModel('');
             }} />
@@ -246,7 +283,10 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
             <p className="muted field-hint">{text('websearch.onboardingHint')}</p>
             <label>
               {text('websearch.primaryProvider')}
-              <select value={primarySearchProvider} onChange={e => setPrimarySearchProvider(e.target.value as WebSearchProvider)}>
+              <select value={primarySearchProvider} onChange={e => {
+                setSearchTouched(true);
+                setPrimarySearchProvider(e.target.value as WebSearchProvider);
+              }}>
                 <option value="searxng_local">{text('websearch.provider.searxng_local')}</option>
                 <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
                 <option value="brave_search">{text('websearch.provider.brave_search')}</option>
@@ -256,17 +296,49 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
               </select>
             </label>
             {primarySearchNeedsKey && (
-              <label>
-                {text('websearch.apiKey')}
-                <input
-                  type="text"
-                  autoComplete="off"
-                  value={primarySearchKey}
-                  onChange={e => setPrimarySearchKey(e.target.value)}
-                  placeholder="API Key…"
-                />
-              </label>
+              canReusePrimaryKey ? (
+                <p className="muted field-hint" style={{marginTop: '0.35rem'}}>
+                  ✓ {text('websearch.sameKeyAutoHint')}
+                </p>
+              ) : (
+                <label>
+                  {text('websearch.apiKey')}
+                  <input
+                    data-search-key="primary"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={primarySearchKey}
+                    onChange={e => setPrimarySearchKey(e.target.value)}
+                    placeholder="••••••••"
+                  />
+                </label>
+              )
             )}
+
+            <div style={{marginTop: '0.65rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border, rgba(128,128,128,0.2))'}}>
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={startAutonomously}
+                  onChange={e => setStartAutonomously(e.target.checked)}
+                />
+                <strong>{text('onboarding.startAutonomouslyLabel')}</strong>
+              </label>
+              <p className="muted field-hint">{text('onboarding.startAutonomouslyHint')}</p>
+              {startAutonomously && (
+                <label style={{marginTop: '0.35rem'}}>
+                  {text('onboarding.pulseIntervalLabel')}
+                  <select value={preferredIntervalMinutes} onChange={e => setPreferredIntervalMinutes(e.target.value)}>
+                    <option value="15">15 min</option>
+                    <option value="30">30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">60 min</option>
+                    <option value="180">3 h</option>
+                  </select>
+                </label>
+              )}
+            </div>
 
             <details style={{marginTop: '0.5rem'}}>
               <summary className="muted" style={{cursor: 'pointer'}}>{text('onboarding.advancedTitle')}</summary>
@@ -292,10 +364,22 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
                   </select>
                 </label>
                 {fallbackSearchProvider !== 'none' && fallbackSearchProvider !== 'searxng_local' && (
-                  <label>
-                    {text('websearch.fallbackApiKey')}
-                    <input type="text" autoComplete="off" value={fallbackSearchKey} onChange={e => setFallbackSearchKey(e.target.value)} />
-                  </label>
+                  canReuseFallbackKey ? (
+                    <p className="muted field-hint">✓ {text('websearch.sameKeyAutoHint')}</p>
+                  ) : (
+                    <label>
+                      {text('websearch.fallbackApiKey')}
+                      <input
+                        data-search-key="fallback"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={fallbackSearchKey}
+                        onChange={e => setFallbackSearchKey(e.target.value)}
+                        placeholder="••••••••"
+                      />
+                    </label>
+                  )
                 )}
                 <label>
                   {text('budget.dailyTokens')}

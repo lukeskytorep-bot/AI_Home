@@ -51,6 +51,8 @@
           },
           "fallbackEndpoint": {"type": "string", "maxLength": 1024},
           "fallbackApiKey": {"type": "string", "maxLength": 2048},
+          "reuseProfileKey": {"type": "boolean"},
+          "reuseFallbackProfileKey": {"type": "boolean"},
           "enabled": {"type": "boolean"}
         },
         "required": ["primaryProvider"],

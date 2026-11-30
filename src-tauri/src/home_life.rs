@@ -463,6 +463,16 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
             return Err("REVISION_CONFLICT".into());
         }
 
+        // P3-3: Keep displayName synchronized with any experimental_instances row.
+        sqlx::query(
+            "UPDATE experimental_instances SET body = json_set(body, '$.displayName', ?) WHERE profile_id=?",
+        )
+        .bind(new_name)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+
         // Leave a friendly note on the Home Board recording the self-rename.
         let note_id = format!(
             "brd_{}",

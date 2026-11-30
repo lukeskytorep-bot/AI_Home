@@ -3274,21 +3274,44 @@ fn parse_retry_not_before(instance: &Value) -> Option<DateTime<Utc>> {
 pub fn spawn_autonomous_wake_scheduler(
     pool: SqlitePool,
     vault: Vault,
+    db_path: Option<std::path::PathBuf>,
     notify: Arc<Notify>,
     shutdown: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let pilot = AutonomousPilotService::system_with_vault(pool, vault);
+        let pilot = AutonomousPilotService::system_with_vault(pool.clone(), vault.clone());
+        let initiative = crate::session_handoff::SessionHandoffService::new(pool, vault, db_path)
+            .with_wake_notify(notify.clone());
         loop {
             if shutdown.load(Ordering::Relaxed) {
                 break;
             }
-            let next = pilot.next_scheduled_wake().await.ok().flatten();
+            let next_pilot = pilot.next_scheduled_wake().await.ok().flatten();
+            let next_init = initiative.next_due_initiative_wake().await.ok().flatten();
+            enum WakeTarget {
+                Pilot(DateTime<Utc>),
+                Initiative(String, DateTime<Utc>),
+            }
+            let next = match (next_pilot, next_init) {
+                (None, None) => None,
+                (Some((_, p_at)), None) => Some(WakeTarget::Pilot(p_at)),
+                (None, Some((pid, i_at))) => Some(WakeTarget::Initiative(pid, i_at)),
+                (Some((_, p_at)), Some((pid, i_at))) => {
+                    if i_at < p_at {
+                        Some(WakeTarget::Initiative(pid, i_at))
+                    } else {
+                        Some(WakeTarget::Pilot(p_at))
+                    }
+                }
+            };
             match next {
                 None => {
                     notify.notified().await;
                 }
-                Some((_, due_at)) => {
+                Some(target) => {
+                    let due_at = match &target {
+                        WakeTarget::Pilot(at) | WakeTarget::Initiative(_, at) => *at,
+                    };
                     let now = Utc::now();
                     if due_at > now {
                         let wait_ms = (due_at - now).num_milliseconds().max(50) as u64;
@@ -3297,15 +3320,27 @@ pub fn spawn_autonomous_wake_scheduler(
                             _ = notify.notified() => {}
                         }
                     } else {
-                        let outcome = pilot.run_next_due_scheduled_wake().await.ok().flatten();
-                        // Back off 60s on errors, None, budget exhaustion, or unavailable resources.
-                        let should_backoff = outcome.is_none()
-                            || outcome.as_ref().is_some_and(|v| {
-                                matches!(
-                                    v["result"].as_str(),
-                                    Some("budget_exhausted" | "not_due" | "resource_unavailable" | "busy")
-                                )
-                            });
+                        let should_backoff = match target {
+                            WakeTarget::Pilot(_) => {
+                                let outcome = pilot.run_next_due_scheduled_wake().await.ok().flatten();
+                                outcome.is_none()
+                                    || outcome.as_ref().is_some_and(|v| {
+                                        matches!(
+                                            v["result"].as_str(),
+                                            Some("budget_exhausted" | "not_due" | "resource_unavailable" | "busy")
+                                        )
+                                    })
+                            }
+                            WakeTarget::Initiative(pid, _) => {
+                                let req_id = format!("auto-init-{pid}-{}", Utc::now().timestamp_millis());
+                                let outcome = initiative
+                                    .run_initiative_cycle(&pid, &req_id, &json!({"force": false, "locale": "pl"}))
+                                    .await
+                                    .ok();
+                                outcome.is_none()
+                                    || outcome.as_ref().is_some_and(|v| v["executed"].as_bool() != Some(true))
+                            }
+                        };
                         if should_backoff {
                             tokio::select! {
                                 _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}

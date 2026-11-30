@@ -93,6 +93,10 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [ctxStatus, setCtxStatus] = useState<ContextStatusView | null>(null);
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
   const [selfInitiative, setSelfInitiative] = useState(false);
+  const [pulseMinutes, setPulseMinutes] = useState(45);
+  const [cyclesCompleted, setCyclesCompleted] = useState(0);
+  const [nextWakeAt, setNextWakeAt] = useState('');
+  const [lastActionSummary, setLastActionSummary] = useState('');
 
   const [showRename, setShowRename] = useState(false);
   const [newName, setNewName] = useState('');
@@ -134,31 +138,73 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       const [ctxRes, hndRes, initRes] = await Promise.all([
         client.call<ContextStatusView>('session.context.status', {}, undefined, pid),
         client.call<{items: HandoffItem[]}>('session.handoff.list', {}, undefined, pid),
-        client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.get', {}, undefined, pid),
+        client.call<{initiative: {
+          selfInitiativeEnabled: boolean;
+          preferredIntervalMinutes?: number;
+          cyclesCompleted?: number;
+          nextWakeAt?: string | null;
+          lastActionSummary?: string | null;
+        }}>('home.initiative.get', {}, undefined, pid),
       ]);
       if (ctxRes.ok) setCtxStatus(ctxRes.result);
       if (hndRes.ok) setHandoffs(hndRes.result.items);
-      if (initRes.ok) setSelfInitiative(Boolean(initRes.result.initiative.selfInitiativeEnabled));
+      if (initRes.ok) {
+        const init = initRes.result.initiative;
+        setSelfInitiative(Boolean(init.selfInitiativeEnabled));
+        if (init.preferredIntervalMinutes) setPulseMinutes(init.preferredIntervalMinutes);
+        setCyclesCompleted(init.cyclesCompleted ?? 0);
+        setNextWakeAt(init.nextWakeAt ?? '');
+        setLastActionSummary(init.lastActionSummary ?? '');
+      }
     } catch {
       // Optional UX-8 commands in older mocks.
     }
   }, [client, desktop]);
 
-  async function toggleInitiative(next: boolean) {
+  async function updateInitiative(nextEnabled: boolean, nextMinutes = pulseMinutes) {
     if (!profileId || busy) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const r = await client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.set', {
-        selfInitiativeEnabled: next,
+      const r = await client.call<{initiative: {selfInitiativeEnabled: boolean; preferredIntervalMinutes?: number}}>('home.initiative.set', {
+        selfInitiativeEnabled: nextEnabled,
+        preferredIntervalMinutes: nextMinutes,
       }, undefined, profileId);
       if (!r.ok) {
         setError(r.error.messageKey);
       } else {
         setSelfInitiative(r.result.initiative.selfInitiativeEnabled);
-        setNotice(next ? text('initiative.enabledNotice') : text('initiative.disabledNotice'));
+        if (r.result.initiative.preferredIntervalMinutes) {
+          setPulseMinutes(r.result.initiative.preferredIntervalMinutes);
+        }
+        setNotice(nextEnabled ? text('initiative.enabledNotice') : text('initiative.disabledNotice'));
         await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function wakeResidentNow() {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{summary: string; decision: string}>('home.initiative.run_cycle', {
+        force: true,
+        locale: locale === 'pl' ? 'pl' : 'en',
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNotice(r.result.summary);
+        setLastActionSummary(r.result.summary);
+        await loadAll(profileId);
+        if (r.result.decision === 'rename') onRenamed?.();
       }
     } catch {
       setError('error.transport');
@@ -372,7 +418,14 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               {overview?.humanName ? ` · ${text('homelife.housemate')}: ${overview.humanName}` : ''}
               {energy ? ` · ${text('budget.day')}: ${energy.dailyRemainingPct ?? '∞'}%` : ''}
               {ctxStatus ? ` · ${text('handoff.contextPill')}: ${ctxStatus.fillPct}%` : ''}
+              {` · ${text('initiative.cyclesLabel')}: ${cyclesCompleted}`}
             </p>
+            {lastActionSummary && (
+              <p className="muted" style={{margin: '0.2rem 0 0', fontSize: '0.85rem'}}>
+                <strong>{text('initiative.lastAction')}:</strong> {lastActionSummary}
+                {nextWakeAt ? ` (${text('initiative.nextPulse')}: ${new Date(nextWakeAt).toLocaleTimeString()})` : ''}
+              </p>
+            )}
           </div>
           <div style={{display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center'}}>
             <label className="checkbox-inline" style={{marginRight: '0.25rem'}}>
@@ -380,10 +433,27 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
                 type="checkbox"
                 checked={selfInitiative}
                 disabled={busy}
-                onChange={e => void toggleInitiative(e.target.checked)}
+                onChange={e => void updateInitiative(e.target.checked, pulseMinutes)}
               />
               {text('initiative.toggleLabel')}
             </label>
+            {selfInitiative && (
+              <select
+                aria-label={text('onboarding.pulseIntervalLabel')}
+                value={String(pulseMinutes)}
+                disabled={busy}
+                onChange={e => void updateInitiative(true, Number(e.target.value))}
+              >
+                <option value="15">15 min</option>
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60">60 min</option>
+                <option value="180">3 h</option>
+              </select>
+            )}
+            <button type="button" className="primary" disabled={busy} onClick={() => void wakeResidentNow()}>
+              {text('initiative.wakeNowBtn')}
+            </button>
             <button type="button" disabled={busy} onClick={() => setShowRename(v => !v)}>
               {text('homelife.renameBtn')}
             </button>

@@ -34,6 +34,7 @@ impl Application {
         crate::experimental_pilot::spawn_autonomous_wake_scheduler(
             self.store.pool.clone(),
             self.vault.clone(),
+            self.store.database_path().map(std::path::Path::to_path_buf),
             self.wake_notify.clone(),
             self.wake_shutdown.clone(),
         )
@@ -199,7 +200,25 @@ impl Application {
                 self.vault.clone(),
             );
             return Ok(match channels.dispatch(r).await {
-                Ok(result) => Dispatch { response: success(r, result), event: None },
+                Ok(result) => {
+                    if command == "a2a.message.receive" {
+                        if let Some(pid) = r["profileId"].as_str() {
+                            let from = r["payload"]["fromDid"].as_str().unwrap_or("peer");
+                            let body = r["payload"]["body"].as_str().unwrap_or("New A2A message");
+                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
+                                &self.store.pool,
+                                Some(&self.wake_notify),
+                                pid,
+                                "a2a_message",
+                                from,
+                                &body.chars().take(200).collect::<String>(),
+                                json!({"fromDid": from}),
+                            )
+                            .await;
+                        }
+                    }
+                    Dispatch { response: success(r, result), event: None }
+                }
                 Err(code) => reject(&code),
             });
         }
@@ -262,7 +281,24 @@ impl Application {
                 self.store.database_path().map(std::path::Path::to_path_buf),
             );
             return Ok(match hl.dispatch(r).await {
-                Ok(result) => Dispatch { response: success(r, result), event: None },
+                Ok(result) => {
+                    if command == "home.board.post" && r["payload"]["author"].as_str() == Some("human") {
+                        if let Some(pid) = r["profileId"].as_str() {
+                            let body = r["payload"]["body"].as_str().unwrap_or("New note from human");
+                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
+                                &self.store.pool,
+                                Some(&self.wake_notify),
+                                pid,
+                                "human_board_note",
+                                "human",
+                                &body.chars().take(200).collect::<String>(),
+                                json!({"noteId": result["note"]["id"]}),
+                            )
+                            .await;
+                        }
+                    }
+                    Dispatch { response: success(r, result), event: None }
+                }
                 Err(code) => reject(&code),
             });
         }
@@ -273,17 +309,38 @@ impl Application {
                 | "session.handoff.list"
                 | "home.initiative.get"
                 | "home.initiative.set"
+                | "home.initiative.run_cycle"
+                | "actor.inbox.list"
+                | "actor.event.enqueue"
         ) {
             let sh = crate::session_handoff::SessionHandoffService::new(
                 self.store.pool.clone(),
+                self.vault.clone(),
                 self.store.database_path().map(std::path::Path::to_path_buf),
-            );
+            )
+            .with_wake_notify(self.wake_notify.clone());
             return Ok(match sh.dispatch(r).await {
-                Ok(result) => Dispatch { response: success(r, result), event: None },
+                Ok(result) => {
+                    if crate::session_handoff::mutates(command) {
+                        self.wake_notify.notify_one();
+                    }
+                    Dispatch { response: success(r, result), event: None }
+                }
                 Err(code) => reject(&code),
             });
         }
-        if crate::connections::supports(command){return Ok(Dispatch{response:self.connections.dispatch(r.clone()).await,event:None})}
+        if crate::connections::supports(command) {
+            let response = self.connections.dispatch(r.clone()).await;
+            if command == "profile.delete.permanent" && response["ok"].as_bool() == Some(true) {
+                if let Some(pid) = r["profileId"].as_str() {
+                    crate::session_handoff::cleanup_profile_disk_dirs(
+                        self.store.database_path(),
+                        pid,
+                    );
+                }
+            }
+            return Ok(Dispatch { response, event: None });
+        }
         let catalog=embedded(include_str!("../../contracts/ipc.catalog.json"));let foundation=embedded(include_str!("../../contracts/foundation.ipc.json"));let backup=embedded(include_str!("../../contracts/backup.ipc.json"));
         let implemented=["app.preferences.get","app.preferences.set","app.pack.validate","kernel.status.get","app.events.list","backup.create","backup.list","backup.restore.preflight","backup.restore.request","backup.restore.status"];
         if !implemented.contains(&command){return Ok(reject("UNKNOWN_COMMAND"))}

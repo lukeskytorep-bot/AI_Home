@@ -169,6 +169,8 @@ impl Store {
         // UX-8: Context Watchdog, Pre-Compaction Session Handoffs, and Self-Initiative Rhythm.
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_session_handoffs (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_home_initiative (profile_id TEXT PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL CHECK(revision>=1), body TEXT NOT NULL)").execute(&mut *tx).await?;
+        // UX-10: Actor Mailbox (`profile_actor_inbox`) for non-blocking ACK events, async task results, and reactive wakeup.
+        sqlx::query("CREATE TABLE IF NOT EXISTS profile_actor_inbox (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('unread','delivered','acknowledged')), event_kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         sqlx::query("PRAGMA user_version=22").execute(&mut *tx).await?;tx.commit().await?;
         let store=Self{pool,path};store.preferences().await?;Ok(store)
     }

@@ -102,11 +102,11 @@ export function App({transport}:{transport:Transport}){
         {desktop&&ready&&profiles&&showSetup&&<FirstConversation key={initial?.id??'new'} client={client} locale={locale} initial={initial}
           onCancel={profiles.length>0?()=>{setInitial(undefined);setShowSetup(false);}:undefined}
           onResetDraft={()=>{setInitial(undefined);setSelection(undefined);refreshWorkspace(v=>v+1);}}
-          onOpen={next=>{setSelection(next);setInitial(undefined);setShowSetup(false);setPage('home');refreshWorkspace(v=>v+1);}}/>}
+          onOpen={(next,startedAuto)=>{setSelection(next);setInitial(undefined);setShowSetup(false);setPage('home');if(startedAuto)setHomeView('window');refreshWorkspace(v=>v+1);}}/>}
         {desktop&&ready&&profiles&&!showSetup&&<>
           {selection?.profileId&&<div style={{display:'flex',gap:'0.4rem',marginBottom:'0.5rem'}}>
-            <button type="button" className={homeView==='chat'?'primary':undefined} onClick={()=>setHomeView('chat')}>{text('homelife.viewChat')}</button>
             <button type="button" className={homeView==='window'?'primary':undefined} onClick={()=>setHomeView('window')}>{text('homelife.viewWindow')}</button>
+            <button type="button" className={homeView==='chat'?'primary':undefined} onClick={()=>setHomeView('chat')}>{text('homelife.viewChat')}</button>
           </div>}
           {homeView==='window'&&selection?.profileId&&<HomeWindowPanel client={client} locale={locale} desktop profileId={selection.profileId} onRenamed={()=>refreshWorkspace(v=>v+1)}/>}
           <div hidden={homeView!=='chat'}><Conversations client={client} locale={locale} desktop

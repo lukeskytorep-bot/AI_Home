@@ -124,6 +124,88 @@
         "required": ["profileId", "initiative"],
         "additionalProperties": false
       }
+    },
+    "home.initiative.run_cycle": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "force": {"type": "boolean"},
+          "locale": {"enum": ["pl", "en"]}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "executed": {"type": "boolean"},
+          "mode": {"enum": ["provider", "orientation", "skipped"]},
+          "decision": {"type": "string", "minLength": 1},
+          "summary": {"type": "string"},
+          "nextWakeAt": {"type": ["string", "null"]},
+          "cyclesCompleted": {"type": "integer"},
+          "autoHandoffCreated": {"type": "boolean"}
+        },
+        "required": [
+          "profileId",
+          "executed",
+          "mode",
+          "decision",
+          "summary",
+          "nextWakeAt",
+          "cyclesCompleted",
+          "autoHandoffCreated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "actor.inbox.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "status": {"enum": ["all", "unread", "delivered", "acknowledged"]}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "unreadCount": {"type": "integer"},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "unreadCount", "items"],
+        "additionalProperties": false
+      }
+    },
+    "actor.event.enqueue": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "eventKind": {"enum": ["human_board_note", "a2a_message", "async_task_result", "system_notice"]},
+          "source": {"type": "string", "minLength": 1, "maxLength": 128},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "data": {"type": "object"}
+        },
+        "required": ["eventKind", "source", "summary"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "ack": {"type": "boolean"},
+          "eventId": {"type": "string", "minLength": 1},
+          "queued": {"type": "boolean"}
+        },
+        "required": ["profileId", "ack", "eventId", "queued"],
+        "additionalProperties": false
+      }
     }
   }
 }

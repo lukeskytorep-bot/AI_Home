@@ -125,6 +125,24 @@ fn provider_requires_key(provider: &str) -> bool {
     )
 }
 
+fn supports_profile_key_reuse(provider: &str) -> bool {
+    matches!(
+        provider,
+        "google_grounding" | "openrouter_search" | "venice_search"
+    )
+}
+
+fn parse_conn_provider(kind: &str) -> Option<ProviderKind> {
+    match kind {
+        "openrouter" => Some(ProviderKind::Openrouter),
+        "openai" => Some(ProviderKind::Openai),
+        "google" => Some(ProviderKind::Google),
+        "anthropic" => Some(ProviderKind::Anthropic),
+        "custom_openai" => Some(ProviderKind::CustomOpenai),
+        _ => None,
+    }
+}
+
 fn advisor_web_shield(text: &str) -> (&'static str, Vec<String>) {
     let lower = text.to_ascii_lowercase();
     const PATTERNS: &[(&str, &str)] = &[
@@ -392,6 +410,12 @@ impl WebSenseService {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()));
+        let reuse_primary_in = payload
+            .get("reuseProfileKey")
+            .and_then(Value::as_bool);
+        let reuse_fallback_in = payload
+            .get("reuseFallbackProfileKey")
+            .and_then(Value::as_bool);
         let enabled = payload
             .get("enabled")
             .and_then(Value::as_bool)
@@ -418,9 +442,11 @@ impl WebSenseService {
                 primary_provider,
                 primary_ep,
                 primary_key_in.map(|k| sha256_hex(k.as_bytes())),
+                reuse_primary_in,
                 fallback_provider,
                 fallback_ep,
                 fallback_key_in.map(|k| sha256_hex(k.as_bytes())),
+                reuse_fallback_in,
                 enabled,
             ])
             .to_string()
@@ -457,6 +483,23 @@ impl WebSenseService {
         let prof_hash = &sha256_hex(profile_id.as_bytes())[..8];
         let req_hash = &sha256_hex(request_id.as_bytes())[..8];
 
+        let reuse_primary = if primary_key_in.is_some() {
+            false
+        } else if let Some(flag) = reuse_primary_in {
+            flag && supports_profile_key_reuse(primary_provider)
+        } else if prev_body
+            .as_ref()
+            .and_then(|b| b["primaryProvider"].as_str())
+            == Some(primary_provider)
+        {
+            prev_body
+                .as_ref()
+                .and_then(|b| b["reuseProfileKey"].as_bool())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
         let (primary_ref, has_primary_key) = if let Some(k) = primary_key_in {
             let kref = format!("wsearch_pri_{prof_hash}_r{new_rev}_{req_hash}");
             self.vault
@@ -464,6 +507,8 @@ impl WebSenseService {
                 .await
                 .map_err(|_| "VAULT_ERROR".to_string())?;
             (json!(kref), true)
+        } else if reuse_primary {
+            (Value::Null, true)
         } else if prev_body
             .as_ref()
             .and_then(|b| b["primaryProvider"].as_str())
@@ -484,6 +529,23 @@ impl WebSenseService {
             return Err("VALIDATION_ERROR".into());
         }
 
+        let reuse_fallback = if fallback_provider == "none" || fallback_key_in.is_some() {
+            false
+        } else if let Some(flag) = reuse_fallback_in {
+            flag && supports_profile_key_reuse(fallback_provider)
+        } else if prev_body
+            .as_ref()
+            .and_then(|b| b["fallbackProvider"].as_str())
+            == Some(fallback_provider)
+        {
+            prev_body
+                .as_ref()
+                .and_then(|b| b["reuseFallbackProfileKey"].as_bool())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
         let (fallback_ref, has_fallback_key) = if fallback_provider == "none" {
             (Value::Null, false)
         } else if let Some(k) = fallback_key_in {
@@ -493,6 +555,8 @@ impl WebSenseService {
                 .await
                 .map_err(|_| "VAULT_ERROR".to_string())?;
             (json!(kref), true)
+        } else if reuse_fallback {
+            (Value::Null, true)
         } else if prev_body
             .as_ref()
             .and_then(|b| b["fallbackProvider"].as_str())
@@ -525,10 +589,12 @@ impl WebSenseService {
             "primaryEndpoint": primary_ep,
             "primaryVaultKeyRef": primary_ref,
             "hasPrimaryKey": has_primary_key,
+            "reuseProfileKey": reuse_primary,
             "fallbackProvider": fallback_provider,
             "fallbackEndpoint": fallback_ep,
             "fallbackVaultKeyRef": fallback_ref,
             "hasFallbackKey": has_fallback_key,
+            "reuseFallbackProfileKey": reuse_fallback,
             "enabled": enabled,
             "updatedAt": now,
         });
@@ -609,9 +675,18 @@ impl WebSenseService {
         let pri_provider = cfg["primaryProvider"].as_str().unwrap_or("searxng_local");
         let pri_ep = cfg["primaryEndpoint"].as_str().unwrap_or("");
         let pri_key_ref = cfg["primaryVaultKeyRef"].as_str();
+        let pri_reuse = cfg["reuseProfileKey"].as_bool().unwrap_or(false);
 
         let primary_attempt = self
-            .execute_provider_search(profile_id, pri_provider, pri_ep, pri_key_ref, query, max_results)
+            .execute_provider_search(
+                profile_id,
+                pri_provider,
+                pri_ep,
+                pri_key_ref,
+                pri_reuse,
+                query,
+                max_results,
+            )
             .await;
 
         let (provider_used, used_fallback, raw_results) = match primary_attempt {
@@ -623,12 +698,14 @@ impl WebSenseService {
                 }
                 let fb_ep = cfg["fallbackEndpoint"].as_str().unwrap_or("");
                 let fb_key_ref = cfg["fallbackVaultKeyRef"].as_str();
+                let fb_reuse = cfg["reuseFallbackProfileKey"].as_bool().unwrap_or(false);
                 let fb_items = self
                     .execute_provider_search(
                         profile_id,
                         fb_provider,
                         fb_ep,
                         fb_key_ref,
+                        fb_reuse,
                         query,
                         max_results,
                     )
@@ -658,12 +735,68 @@ impl WebSenseService {
         Ok(result)
     }
 
+    async fn lookup_profile_connection_key(
+        &self,
+        profile_id: &str,
+        search_provider: &str,
+    ) -> Option<String> {
+        let rows = sqlx::query("SELECT body FROM connections WHERE profile_id=? ORDER BY rowid DESC")
+            .bind(profile_id)
+            .fetch_all(&self.pool)
+            .await
+            .ok()?;
+        for row in rows {
+            let Ok(conn) = serde_json::from_str::<Value>(row.get::<&str, _>("body")) else {
+                continue;
+            };
+            let pkind = conn["providerKind"].as_str().unwrap_or("");
+            let ep = conn["normalizedEndpoint"].as_str().unwrap_or("");
+            let compatible = match search_provider {
+                "google_grounding" => pkind == "google",
+                "openrouter_search" => pkind == "openrouter",
+                "venice_search" => {
+                    pkind == "custom_openai" && ep.to_ascii_lowercase().contains("venice")
+                }
+                _ => false,
+            };
+            if !compatible {
+                continue;
+            }
+            let Some(provider_enum) = parse_conn_provider(pkind) else {
+                continue;
+            };
+            let Some(conn_id) = conn["id"].as_str() else {
+                continue;
+            };
+            let Some(cred_ref) = conn["credentialRef"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let cred_rev = conn["credentialRevision"].as_u64().unwrap_or(1);
+            let scope = ScopeStamp {
+                profile_id: profile_id.to_string(),
+                connection_id: conn_id.to_string(),
+                provider: provider_enum,
+                normalized_endpoint: ep.to_string(),
+                credential_revision: cred_rev,
+                route_id: "connection-test".to_string(),
+                route_revision: 1,
+                model_id: "discovery".to_string(),
+            };
+            if let Ok(sec) = self.vault.secret(scope, cred_ref.to_string()).await {
+                return Some(sec);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn execute_provider_search(
         &self,
         profile_id: &str,
         provider: &str,
         endpoint: &str,
         key_ref: Option<&str>,
+        reuse_profile_key: bool,
         query: &str,
         max_results: usize,
     ) -> Result<Vec<Value>, String> {
@@ -677,6 +810,8 @@ impl WebSenseService {
                     .await
                     .map_err(|_| "VAULT_ERROR".to_string())?,
             )
+        } else if reuse_profile_key {
+            self.lookup_profile_connection_key(profile_id, provider).await
         } else {
             None
         };
@@ -1332,9 +1467,11 @@ fn public_search_config(body: &Value) -> Value {
         "primaryProvider": body["primaryProvider"],
         "primaryEndpoint": body["primaryEndpoint"],
         "hasPrimaryKey": body["hasPrimaryKey"],
+        "reuseProfileKey": body.get("reuseProfileKey").and_then(Value::as_bool).unwrap_or(false),
         "fallbackProvider": body["fallbackProvider"],
         "fallbackEndpoint": body["fallbackEndpoint"],
         "hasFallbackKey": body["hasFallbackKey"],
+        "reuseFallbackProfileKey": body.get("reuseFallbackProfileKey").and_then(Value::as_bool).unwrap_or(false),
         "enabled": body["enabled"],
         "updatedAt": body["updatedAt"],
     })

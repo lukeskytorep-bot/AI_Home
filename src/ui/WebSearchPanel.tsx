@@ -19,9 +19,11 @@ interface SearchConfigView {
   primaryProvider: WebSearchProvider;
   primaryEndpoint: string;
   hasPrimaryKey: boolean;
+  reuseProfileKey?: boolean;
   fallbackProvider: 'none' | WebSearchProvider;
   fallbackEndpoint: string;
   hasFallbackKey: boolean;
+  reuseFallbackProfileKey?: boolean;
   enabled: boolean;
 }
 
@@ -75,6 +77,7 @@ export function WebSearchPanel({client, locale, desktop, initialProfileId}: {
   const [primaryProvider, setPrimaryProvider] = useState<WebSearchProvider>('searxng_local');
   const [primaryEndpoint, setPrimaryEndpoint] = useState('http://127.0.0.1:8080/search');
   const [hasPrimaryKey, setHasPrimaryKey] = useState(false);
+  const [reusePrimaryKey, setReusePrimaryKey] = useState(false);
   const primaryKeyRef = useRef<HTMLInputElement>(null);
 
   const [fallbackProvider, setFallbackProvider] = useState<'none' | WebSearchProvider>('none');
@@ -143,6 +146,7 @@ export function WebSearchPanel({client, locale, desktop, initialProfileId}: {
         setPrimaryProvider(c.primaryProvider);
         setPrimaryEndpoint(c.primaryEndpoint);
         setHasPrimaryKey(c.hasPrimaryKey);
+        setReusePrimaryKey(Boolean(c.reuseProfileKey));
         setFallbackProvider(c.fallbackProvider);
         setFallbackEndpoint(c.fallbackEndpoint);
         setHasFallbackKey(c.hasFallbackKey);
@@ -174,6 +178,7 @@ export function WebSearchPanel({client, locale, desktop, initialProfileId}: {
       const pk = primaryKeyRef.current?.value.trim() ?? '';
       const fk = fallbackKeyRef.current?.value.trim() ?? '';
       if (pk) payload.primaryApiKey = pk;
+      else if (reusePrimaryKey) payload.reuseProfileKey = true;
       if (fk) payload.fallbackApiKey = fk;
 
       const r = await client.call<{config: SearchConfigView}>('web.search.configure', payload, undefined, profileId);
@@ -183,6 +188,7 @@ export function WebSearchPanel({client, locale, desktop, initialProfileId}: {
         if (primaryKeyRef.current) primaryKeyRef.current.value = '';
         if (fallbackKeyRef.current) fallbackKeyRef.current.value = '';
         setHasPrimaryKey(r.result.config.hasPrimaryKey);
+        setReusePrimaryKey(Boolean(r.result.config.reuseProfileKey));
         setHasFallbackKey(r.result.config.hasFallbackKey);
         setNotice(text('websearch.saved'));
       }
@@ -283,10 +289,20 @@ export function WebSearchPanel({client, locale, desktop, initialProfileId}: {
             <input type="url" value={primaryEndpoint} onChange={e => setPrimaryEndpoint(e.target.value)} placeholder="http://127.0.0.1:8080/search" />
           </label>
         ) : (
-          <label>
-            {text('websearch.apiKey')} {hasPrimaryKey ? `(${text('sovereignty.credentialSaved')})` : ''}
-            <input ref={primaryKeyRef} type="password" autoComplete="off" />
-          </label>
+          <>
+            {['google_grounding', 'openrouter_search', 'venice_search'].includes(primaryProvider) && (
+              <label className="checkbox-inline">
+                <input type="checkbox" checked={reusePrimaryKey} onChange={e => setReusePrimaryKey(e.target.checked)} />
+                {text('websearch.reuseProfileKeyToggle')}
+              </label>
+            )}
+            {!reusePrimaryKey && (
+              <label>
+                {text('websearch.apiKey')} {hasPrimaryKey ? `(${text('sovereignty.credentialSaved')})` : ''}
+                <input ref={primaryKeyRef} type="password" autoComplete="off" spellCheck={false} />
+              </label>
+            )}
+          </>
         )}
 
         <label>

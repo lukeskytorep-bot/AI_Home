@@ -329,3 +329,105 @@ async fn web_search_primary_fallback_web_fetch_shield_energy_budget_and_permanen
         .await;
     assert_eq!(del.response["ok"], true, "permanent delete failed: {}", del.response);
 }
+
+#[tokio::test]
+async fn reuse_profile_connection_key_for_google_grounding_without_second_key() {
+    let dir = TempDir::new("reuse-key");
+    let app = open_app(&dir).await;
+    let pid = create_profile(&app, "req-prof-rk").await;
+
+    // 1. Create a Google connection on the profile storing `google-studio-single-key-777` in Vault.
+    let conn = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-rk-conn",
+            "profileId": pid,
+            "command": "connection.create",
+            "payload": {
+                "connection": {
+                    "providerKind": "google",
+                    "endpoint": "",
+                    "label": "Google"
+                },
+                "credential": {
+                    "secret": "google-studio-single-key-777"
+                }
+            }
+        }))
+        .await;
+    assert_eq!(conn.response["ok"], true, "connection.create failed: {}", conn.response);
+
+    // 2. Spawn a local mock Google Grounding endpoint that records headers and returns groundingChunks.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_req = Arc::new(Mutex::new(String::new()));
+    let seen_clone = seen_req.clone();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            *seen_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = json!({
+                "candidates": [{
+                    "groundingMetadata": {
+                        "groundingChunks": [{
+                            "web": {
+                                "title": "Google Grounding Result",
+                                "uri": "https://ai.google.dev/gemini-api/docs/grounding"
+                            }
+                        }]
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let mock_google_url = format!("http://{addr}/v1beta/models/gemini-2.5-flash:generateContent");
+
+    // 3. Configure `google_grounding` with `reuseProfileKey: true` and NO `primaryApiKey`.
+    let cfg = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-rk-cfg",
+            "profileId": pid,
+            "command": "web.search.configure",
+            "payload": {
+                "primaryProvider": "google_grounding",
+                "primaryEndpoint": mock_google_url,
+                "reuseProfileKey": true,
+                "enabled": true
+            }
+        }))
+        .await;
+    assert_eq!(cfg.response["ok"], true, "configure reuseProfileKey failed: {}", cfg.response);
+    assert_eq!(cfg.response["result"]["config"]["reuseProfileKey"], true);
+    assert_eq!(cfg.response["result"]["config"]["hasPrimaryKey"], true);
+
+    // 4. Execute `web.search.query` -> verifies `x-goog-api-key: google-studio-single-key-777` was automatically used!
+    let q = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-rk-query",
+            "profileId": pid,
+            "command": "web.search.query",
+            "payload": {
+                "query": "gemini grounding search",
+                "maxResults": 3
+            }
+        }))
+        .await;
+    assert_eq!(q.response["ok"], true, "query reuseProfileKey failed: {}", q.response);
+    assert_eq!(q.response["result"]["providerUsed"], "google_grounding");
+    assert!(seen_req
+        .lock()
+        .unwrap()
+        .to_ascii_lowercase()
+        .contains("x-goog-api-key: google-studio-single-key-777"));
+}
+
