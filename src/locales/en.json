@@ -964,6 +964,16 @@
     "advisorCorner.empty": "No Advisor observations or exchanges yet.",
     "advisorCorner.runNowBtn": "Ask Advisor to review now",
     "advisorCorner.authorAdvisor": "Advisor",
-    "advisorCorner.authorResident": "Resident"
+    "advisorCorner.authorResident": "Resident",
+    "panel.crashTitle": "This panel encountered an unexpected error",
+    "panel.crashBody": "The rest of AI Home is still running safely. You can reload this panel or switch to another tab.",
+    "panel.reload": "Reload panel",
+    "chat.missingRouteHint": "Cannot send yet: connect a Primary model and API key in Settings → Residents & Models.",
+    "chat.contextAutoDefaultNotice": "Applied default context window (32,768 tokens). You can change it anytime under Context limit.",
+    "memory.settingsSaved": "Memory settings saved.",
+    "memory.saveBlocked.primaryUnverified": "Save blocked: test and verify the Primary model connection in Connections above first.",
+    "memory.saveBlocked.scribeUnverified": "Save blocked: Scribe mode is set to 'Scribe proposes', but no verified Scribe model is assigned. Switch to 'Primary proposes and separately decides' or assign a Scribe model.",
+    "memory.saveBlocked.invalidWindow": "Save blocked: enter a valid model context window (1024–2000000 tokens).",
+    "memory.saveBlocked.invalidCapacity": "Save blocked: enter a valid memory capacity (at least 1 token) or enable unlimited memory."
   }
 }

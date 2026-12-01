@@ -964,6 +964,16 @@
     "advisorCorner.empty": "Brak jeszcze notatek i rozmów z Doradcą.",
     "advisorCorner.runNowBtn": "Poproś Doradcę o przegląd teraz",
     "advisorCorner.authorAdvisor": "Doradca",
-    "advisorCorner.authorResident": "Mieszkaniec"
+    "advisorCorner.authorResident": "Mieszkaniec",
+    "panel.crashTitle": "Ten panel napotkał nieoczekiwany błąd",
+    "panel.crashBody": "Reszta AI Home działa normalnie. Możesz przeładować ten panel albo przełączyć zakładkę.",
+    "panel.reload": "Przeładuj panel",
+    "chat.missingRouteHint": "Nie można jeszcze wysłać: podepnij główny model (Primary) i klucz API w Ustawienia → Mieszkańcy i modele.",
+    "chat.contextAutoDefaultNotice": "Ustawiono zachowawczy domyślny limit kontekstu (32 768 tokenów). Możesz go zmienić w Ustawieniach lub sekcji Kontekst.",
+    "memory.settingsSaved": "Ustawienia pamięci zostały zapisane.",
+    "memory.saveBlocked.primaryUnverified": "Zapis zablokowany: najpierw przetestuj i zweryfikuj połączenie głównego modelu (Primary) w sekcji Połączenia powyżej.",
+    "memory.saveBlocked.scribeUnverified": "Zapis zablokowany: wybrano tryb „Scribe proponuje”, ale brak zweryfikowanego modelu Scribe. Zmień tryb na „Primary proponuje i osobno decyduje” albo przypisz model Scribe.",
+    "memory.saveBlocked.invalidWindow": "Zapis zablokowany: wpisz poprawne okno kontekstu modelu (1024–2000000 tokenów).",
+    "memory.saveBlocked.invalidCapacity": "Zapis zablokowany: wpisz poprawną pojemność pamięci (co najmniej 1 token) albo zaznacz brak limitu."
   }
 }

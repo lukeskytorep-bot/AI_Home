@@ -250,28 +250,32 @@ export function SkillsPanel({client, locale, desktop, initialProfileId}: {
           {skills.length === 0
             ? <p className="muted">{text('skills.empty')}</p>
             : <ul className="autonomous-compact-list">
-                {skills.map(sk => <li key={sk.id} className="autonomous-card">
-                  <div>
-                    <strong>{sk.name}</strong>
-                    {' · '}<span>{text(sk.enabled ? 'skills.enabled' : 'skills.disabled')}</span>
-                    {' · '}<span><code>{sk.source}</code></span>
-                  </div>
-                  {sk.description ? <p className="muted">{sk.description}</p> : null}
-                  {sk.requestedCapabilities.length > 0 && <p className="muted">
-                    {text('skills.requestedLabel')}: {sk.requestedCapabilities.join(', ')}
-                  </p>}
-                  <p className="muted">
-                    {text('skills.grantedLabel')}: {sk.grantedCapabilities.length > 0 ? sk.grantedCapabilities.join(', ') : 'none'}
-                  </p>
-                  <div className="actions-row">
-                    <button type="button" disabled={busy} onClick={() => void toggleSkillEnabled(sk)}>
-                      {text(sk.enabled ? 'skills.disable' : 'skills.enable')}
-                    </button>
-                    <button type="button" disabled={busy} onClick={() => void deleteSkill(sk.id)}>
-                      {text('skills.remove')}
-                    </button>
-                  </div>
-                </li>)}
+                {skills.map(sk => {
+                  const requestedCaps = Array.isArray(sk.requestedCapabilities) ? sk.requestedCapabilities : [];
+                  const grantedCaps = Array.isArray(sk.grantedCapabilities) ? sk.grantedCapabilities : [];
+                  return <li key={sk.id} className="autonomous-card">
+                    <div>
+                      <strong>{sk.name}</strong>
+                      {' · '}<span>{text(sk.enabled ? 'skills.enabled' : 'skills.disabled')}</span>
+                      {' · '}<span><code>{sk.source || 'user'}</code></span>
+                    </div>
+                    {sk.description ? <p className="muted">{sk.description}</p> : null}
+                    {requestedCaps.length > 0 && <p className="muted">
+                      {text('skills.requestedLabel')}: {requestedCaps.join(', ')}
+                    </p>}
+                    <p className="muted">
+                      {text('skills.grantedLabel')}: {grantedCaps.length > 0 ? grantedCaps.join(', ') : 'none'}
+                    </p>
+                    <div className="actions-row">
+                      <button type="button" disabled={busy} onClick={() => void toggleSkillEnabled({...sk, requestedCapabilities: requestedCaps, grantedCapabilities: grantedCaps})}>
+                        {text(sk.enabled ? 'skills.disable' : 'skills.enable')}
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => void deleteSkill(sk.id)}>
+                        {text('skills.remove')}
+                      </button>
+                    </div>
+                  </li>;
+                })}
               </ul>}
         </>}
   </section>;

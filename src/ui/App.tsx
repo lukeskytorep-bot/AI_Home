@@ -14,6 +14,7 @@ import {ActivityPanel} from './ActivityPanel';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
 import {McpPanel} from './McpPanel';
 import {SkillsPanel} from './SkillsPanel';
+import {PanelErrorBoundary} from './PanelErrorBoundary';
 import {AutonomyAdvisorPanel} from './AutonomyAdvisorPanel';
 import {SovereigntyPanel} from './SovereigntyPanel';
 import {WebSearchPanel} from './WebSearchPanel';
@@ -142,33 +143,35 @@ export function App({transport}:{transport:Transport}){
             onClick={()=>setSettingsTab(tab)}
           >{text('settings.tab.'+tab)}</button>)}
         </div>
-        {settingsTab==='appearance'&&<section className="setup" aria-labelledby="setup-title"><h2 id="setup-title">{text('settings.appearance')}</h2><div className="fields"><label>{text('settings.language')}<select aria-label={text('settings.language')} value={draft.locale} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,locale:e.target.value});}}>{locales.map(p=><option key={p.locale} value={p.locale}>{p.displayName}</option>)}</select></label><label>{text('settings.theme')}<select aria-label={text('settings.theme')} value={draft.themeId} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,themeId:e.target.value});}}>{themes.map(p=><option key={p.id} value={p.id}>{p.displayName}</option>)}</select></label><label>{text('settings.variant')}<select aria-label={text('settings.variant')} value={draft.themeVariant} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,themeVariant:e.target.value as Preferences['themeVariant']});}}>{['light','dark','system'].map(v=><option key={v} value={v}>{text('variant.'+v)}</option>)}</select></label></div>{error&&<div role="alert" className="error"><strong>{text('error.title')}</strong><p>{text(error)}</p><button onClick={()=>{setError('');setRetry(x=>x+1);}}>{text('action.retry')}</button></div>}<div className="save"><button className="primary" disabled={!ready||busy} onClick={()=>void save()}>{text(ready?'action.save':'status.loading')}</button><span role="status">{saved?text('status.saved'):''}</span></div></section>}
-        {settingsTab==='residents'&&<>
-          <ConnectionsSetup client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
-          <WorkspaceMemorySettings client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
-        </>}
-        {settingsTab==='autonomy'&&<AutonomyAdvisorPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
-        {settingsTab==='senses'&&<>
-          <section className="setup" aria-labelledby="senses-settings-title">
-            <h2 id="senses-settings-title">{text('senses.title')}</h2>
-            <p className="muted">{text('senses.subtitle')}</p>
-            <InnateSensesBar locale={locale}/>
-          </section>
-          <WebSearchPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
-          <McpPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
-        </>}
-        {settingsTab==='skills'&&<SkillsPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
-        {settingsTab==='system'&&<>
-          <SovereigntyPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
-          <BackupPanel client={client} locale={locale} desktop={desktop}/>
-          <ExportPanel client={client} locale={locale} desktop={desktop}/>
-          <DiagnosticsPanel client={client} locale={locale} desktop={desktop}/>
-          <details className="settings-community"><summary>{text('settings.community')}</summary>
-            <CommunityPanel client={client} transport={transport} locale={locale}/>
-          </details>
-        </>}
+        <PanelErrorBoundary key={'settings-' + settingsTab} locale={locale}>
+          {settingsTab==='appearance'&&<section className="setup" aria-labelledby="setup-title"><h2 id="setup-title">{text('settings.appearance')}</h2><div className="fields"><label>{text('settings.language')}<select aria-label={text('settings.language')} value={draft.locale} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,locale:e.target.value});}}>{locales.map(p=><option key={p.locale} value={p.locale}>{p.displayName}</option>)}</select></label><label>{text('settings.theme')}<select aria-label={text('settings.theme')} value={draft.themeId} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,themeId:e.target.value});}}>{themes.map(p=><option key={p.id} value={p.id}>{p.displayName}</option>)}</select></label><label>{text('settings.variant')}<select aria-label={text('settings.variant')} value={draft.themeVariant} disabled={busy} onChange={e=>{dirty.current=true;edits.current++;setSaved(false);setDraft({...draft,themeVariant:e.target.value as Preferences['themeVariant']});}}>{['light','dark','system'].map(v=><option key={v} value={v}>{text('variant.'+v)}</option>)}</select></label></div>{error&&<div role="alert" className="error"><strong>{text('error.title')}</strong><p>{text(error)}</p><button onClick={()=>{setError('');setRetry(x=>x+1);}}>{text('action.retry')}</button></div>}<div className="save"><button className="primary" disabled={!ready||busy} onClick={()=>void save()}>{text(ready?'action.save':'status.loading')}</button><span role="status">{saved?text('status.saved'):''}</span></div></section>}
+          {settingsTab==='residents'&&<>
+            <ConnectionsSetup client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
+            <WorkspaceMemorySettings client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
+          </>}
+          {settingsTab==='autonomy'&&<AutonomyAdvisorPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
+          {settingsTab==='senses'&&<>
+            <section className="setup" aria-labelledby="senses-settings-title">
+              <h2 id="senses-settings-title">{text('senses.title')}</h2>
+              <p className="muted">{text('senses.subtitle')}</p>
+              <InnateSensesBar locale={locale}/>
+            </section>
+            <WebSearchPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
+            <McpPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
+          </>}
+          {settingsTab==='skills'&&<SkillsPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>}
+          {settingsTab==='system'&&<>
+            <SovereigntyPanel client={client} locale={locale} desktop={desktop} initialProfileId={selection?.profileId}/>
+            <BackupPanel client={client} locale={locale} desktop={desktop}/>
+            <ExportPanel client={client} locale={locale} desktop={desktop}/>
+            <DiagnosticsPanel client={client} locale={locale} desktop={desktop}/>
+            <details className="settings-community"><summary>{text('settings.community')}</summary>
+              <CommunityPanel client={client} transport={transport} locale={locale}/>
+            </details>
+          </>}
+        </PanelErrorBoundary>
       </div>}
-      {page==='activity'&&<ActivityPanel client={client} locale={locale} desktop={desktop}/>}
+      {page==='activity'&&<PanelErrorBoundary key="activity" locale={locale}><ActivityPanel client={client} locale={locale} desktop={desktop}/></PanelErrorBoundary>}
     </div>
   </main>
  </div>;

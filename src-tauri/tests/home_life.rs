@@ -227,6 +227,26 @@ async fn home_window_welcome_self_rename_board_desk_bookmarks_starter_skills_and
     assert_eq!(st2.response["result"]["installed"].as_array().unwrap().len(), 0);
     assert_eq!(st2.response["result"]["alreadyPresent"].as_array().unwrap().len(), 2);
 
+    // Paczka 1 (A1): Verify starter skills have `grantedCapabilities` and `skills.list` also
+    // normalizes legacy rows with `approvedCapabilities` without expanding permissions.
+    let sk_list = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hl-skls",
+            "profileId": pid,
+            "command": "skills.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(sk_list.response["ok"], true, "skills.list failed: {}", sk_list.response);
+    let sk_items = sk_list.response["result"]["items"].as_array().unwrap();
+    assert_eq!(sk_items.len(), 2);
+    for sk in sk_items {
+        assert!(sk["grantedCapabilities"].is_array());
+        assert_eq!(sk["grantedCapabilities"].as_array().unwrap().len(), 3);
+        assert!(sk["instructionsSha256"].as_str().unwrap_or("").len() == 64);
+    }
+
     // 6. Overview reflects new name, desk file, bookmark, and skills.
     let ov = app
         .dispatch(json!({

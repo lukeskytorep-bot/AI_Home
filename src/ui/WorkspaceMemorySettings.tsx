@@ -15,10 +15,17 @@ export function WorkspaceMemorySettings({client, locale, desktop, initialProfile
   const [error, setError] = useState(false);
   const attempts = useRef(new Map<string, MemoryAttempt>());
   useEffect(() => {
+    if (initialProfileId) setProfileId(initialProfileId);
+  }, [initialProfileId]);
+  useEffect(() => {
     if (!desktop) return;
     let active = true;
     void listStandardProfiles(client).then(items => {
-      if (active) setProfiles(items);
+      if (!active) return;
+      setProfiles(items);
+      if (items.length === 1) {
+        setProfileId(prev => (prev && items.some(p => p.id === prev) ? prev : items[0].id));
+      }
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [client, desktop]);

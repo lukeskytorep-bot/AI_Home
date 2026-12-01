@@ -482,8 +482,10 @@ impl SkillsService {
             .map_err(|_| "STORAGE_ERROR".to_string())?;
 
         let enabled = body["enabled"].as_bool() == Some(true);
-        let granted: Vec<String> = body["grantedCapabilities"]
-            .as_array()
+        let granted: Vec<String> = body
+            .get("grantedCapabilities")
+            .and_then(Value::as_array)
+            .or_else(|| body.get("approvedCapabilities").and_then(Value::as_array))
             .map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
@@ -1031,19 +1033,40 @@ impl SkillsService {
 }
 
 fn public_skill_view(body: &Value) -> Value {
+    let requested = body
+        .get("requestedCapabilities")
+        .filter(|v| v.is_array())
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    // Legacy starter skills stored `approvedCapabilities`; map without expanding permissions.
+    let granted = body
+        .get("grantedCapabilities")
+        .filter(|v| v.is_array())
+        .or_else(|| body.get("approvedCapabilities").filter(|v| v.is_array()))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let instructions = body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let instructions_sha = body
+        .get("instructionsSha256")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| sha256_hex(instructions.as_bytes()));
     let mut obj = json!({
         "id": body["id"],
-        "revision": body["revision"],
-        "name": body["name"],
-        "description": body["description"],
-        "instructions": body["instructions"],
-        "instructionsSha256": body["instructionsSha256"],
-        "source": body["source"],
-        "requestedCapabilities": body["requestedCapabilities"],
-        "grantedCapabilities": body["grantedCapabilities"],
-        "enabled": body["enabled"],
-        "createdAt": body["createdAt"],
-        "updatedAt": body["updatedAt"],
+        "revision": body.get("revision").and_then(Value::as_i64).unwrap_or(1),
+        "name": body.get("name").and_then(Value::as_str).unwrap_or(""),
+        "description": body.get("description").and_then(Value::as_str).unwrap_or(""),
+        "instructions": instructions,
+        "instructionsSha256": instructions_sha,
+        "source": body.get("source").and_then(Value::as_str).unwrap_or("user"),
+        "requestedCapabilities": requested,
+        "grantedCapabilities": granted,
+        "enabled": body.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        "createdAt": body.get("createdAt").cloned().unwrap_or_else(|| json!("")),
+        "updatedAt": body.get("updatedAt").cloned().unwrap_or_else(|| json!("")),
     });
     if let Some(review) = body.get("advisorReview") {
         obj["advisorReview"] = review.clone();
