@@ -953,6 +953,17 @@
     "handoff.currentTask": "Current task in progress",
     "handoff.nextStep": "Next step for the new session",
     "handoff.createBtn": "Flush & Save Handoff",
-    "handoff.created": "Session Handoff saved and flushed to DAILY note on Desk."
+    "handoff.created": "Session Handoff saved and flushed to DAILY note on Desk.",
+    "goals.tabTitle": "Resident Goals",
+    "goals.hint": "Tasks and projects the Resident set for itself. The Home Director reminds the Resident about open goals during autonomous pulses.",
+    "goals.empty": "The Resident has not set any personal goals yet.",
+    "goals.status.open": "open",
+    "goals.status.done": "done",
+    "advisorCorner.tabTitle": "Advisor Corner",
+    "advisorCorner.hint": "The Advisor reviews Home activity (also automatically at 08:00), points out unused capabilities, and can nudge the Resident when things are quiet.",
+    "advisorCorner.empty": "No Advisor observations or exchanges yet.",
+    "advisorCorner.runNowBtn": "Ask Advisor to review now",
+    "advisorCorner.authorAdvisor": "Advisor",
+    "advisorCorner.authorResident": "Resident"
   }
 }

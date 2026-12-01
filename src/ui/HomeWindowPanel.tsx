@@ -71,7 +71,26 @@ interface HandoffItem {
   createdAt: string;
 }
 
-type HomeTab = 'board' | 'desk' | 'bookmarks' | 'continuity';
+interface ResidentGoalItem {
+  id: string;
+  title: string;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface AdvisorLogItem {
+  id: string;
+  author: 'advisor' | 'resident';
+  kind: string;
+  summary: string;
+  body: string;
+  status: string;
+  createdAt: string;
+}
+
+type HomeTab = 'board' | 'goals' | 'advisor' | 'desk' | 'bookmarks' | 'continuity';
 
 export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
   client: Client;
@@ -88,6 +107,8 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [showWelcome, setShowWelcome] = useState(false);
 
   const [board, setBoard] = useState<BoardNote[]>([]);
+  const [goals, setGoals] = useState<ResidentGoalItem[]>([]);
+  const [advisorLog, setAdvisorLog] = useState<AdvisorLogItem[]>([]);
   const [desk, setDesk] = useState<DeskFile[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [ctxStatus, setCtxStatus] = useState<ContextStatusView | null>(null);
@@ -159,6 +180,16 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
     } catch {
       // Optional UX-8 commands in older mocks.
     }
+    try {
+      const [goalsRes, advRes] = await Promise.all([
+        client.call<{items: ResidentGoalItem[]}>('home.goals.list', {}, undefined, pid),
+        client.call<{items: AdvisorLogItem[]}>('advisor.log.list', {}, undefined, pid),
+      ]);
+      if (goalsRes.ok) setGoals(goalsRes.result.items);
+      if (advRes.ok) setAdvisorLog(advRes.result.items);
+    } catch {
+      // Optional UX-11 commands in older mocks.
+    }
   }, [client, desktop]);
 
   async function updateInitiative(nextEnabled: boolean, nextMinutes = pulseMinutes) {
@@ -205,6 +236,29 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
         setLastActionSummary(r.result.summary);
         await loadAll(profileId);
         if (r.result.decision === 'rename') onRenamed?.();
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runAdvisorCheck() {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{summary: string}>('advisor.check.run', {
+        reason: 'manual',
+        locale: locale === 'pl' ? 'pl' : 'en',
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNotice(r.result.summary);
+        await loadAll(profileId);
       }
     } catch {
       setError('error.transport');
@@ -494,6 +548,12 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
         <button type="button" role="tab" aria-selected={tab === 'board'} className={'settings-tab' + (tab === 'board' ? ' active' : '')} onClick={() => setTab('board')}>
           {text('homelife.tab.board')} ({board.length})
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'goals'} className={'settings-tab' + (tab === 'goals' ? ' active' : '')} onClick={() => setTab('goals')}>
+          {text('goals.tabTitle')} ({goals.length})
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'advisor'} className={'settings-tab' + (tab === 'advisor' ? ' active' : '')} onClick={() => setTab('advisor')}>
+          {text('advisorCorner.tabTitle')} ({advisorLog.length})
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'desk'} className={'settings-tab' + (tab === 'desk' ? ' active' : '')} onClick={() => setTab('desk')}>
           {text('homelife.tab.desk')} ({desk.length})
         </button>
@@ -527,6 +587,48 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
                   <strong>{n.author === 'human' ? (overview?.humanName || text('homelife.authorHuman')) : (overview?.residentName || text('homelife.authorResident'))}:</strong>{' '}
                   {n.body}{' '}
                   <span className="muted">({n.status})</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'goals' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          <p className="muted">{text('goals.hint')}</p>
+          {goals.length === 0 ? (
+            <p className="muted" style={{marginTop: '0.75rem'}}>{text('goals.empty')}</p>
+          ) : (
+            <ul className="compact-list" style={{marginTop: '0.75rem'}}>
+              {goals.map(g => (
+                <li key={g.id}>
+                  <strong>{g.title}</strong>{' '}
+                  <span className="muted">[{g.status === 'done' ? text('goals.status.done') : text('goals.status.open')}]</span>
+                  {g.notes && <div className="muted">{g.notes}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'advisor' && (
+        <div className="panel-card" style={{marginTop: '0.5rem'}}>
+          <p className="muted">{text('advisorCorner.hint')}</p>
+          <div style={{marginTop: '0.5rem'}}>
+            <button type="button" className="primary" disabled={busy} onClick={() => void runAdvisorCheck()}>
+              {text('advisorCorner.runNowBtn')}
+            </button>
+          </div>
+          {advisorLog.length === 0 ? (
+            <p className="muted" style={{marginTop: '0.75rem'}}>{text('advisorCorner.empty')}</p>
+          ) : (
+            <ul className="compact-list" style={{marginTop: '0.75rem'}}>
+              {advisorLog.map(entry => (
+                <li key={entry.id}>
+                  <strong>{entry.author === 'advisor' ? text('advisorCorner.authorAdvisor') : (overview?.residentName || text('advisorCorner.authorResident'))}</strong>{' '}
+                  <span className="muted">[{entry.kind}]</span>: {entry.body || entry.summary}
                 </li>
               ))}
             </ul>

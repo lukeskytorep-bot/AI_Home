@@ -953,6 +953,17 @@
     "handoff.currentTask": "Bieżące zadanie w toku",
     "handoff.nextStep": "Następny krok dla nowej sesji",
     "handoff.createBtn": "Zapisz Handoff i dziennik",
-    "handoff.created": "Pakiet Przekazania Sesji zapisany i dopisany do pliku DAILY na Biurku."
+    "handoff.created": "Pakiet Przekazania Sesji zapisany i dopisany do pliku DAILY na Biurku.",
+    "goals.tabTitle": "Zadania Mieszkańca",
+    "goals.hint": "Własne cele i zadania, które Mieszkaniec wyznaczył sobie sam. Program przypomina mu o otwartych zadaniach podczas kolejnych pulsów.",
+    "goals.empty": "Mieszkaniec nie utworzył jeszcze własnych zadań.",
+    "goals.status.open": "otwarte",
+    "goals.status.done": "zrobione",
+    "advisorCorner.tabTitle": "Kącik Doradcy",
+    "advisorCorner.hint": "Doradca przegląda aktywność domu (również automatycznie o 08:00), wskazuje niewykorzystane możliwości i może napisać do Mieszkańca, gdy nic się nie dzieje.",
+    "advisorCorner.empty": "Brak jeszcze notatek i rozmów z Doradcą.",
+    "advisorCorner.runNowBtn": "Poproś Doradcę o przegląd teraz",
+    "advisorCorner.authorAdvisor": "Doradca",
+    "advisorCorner.authorResident": "Mieszkaniec"
   }
 }

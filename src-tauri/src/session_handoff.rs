@@ -35,6 +35,10 @@ pub fn supports(command: &str) -> bool {
             | "home.initiative.run_cycle"
             | "actor.inbox.list"
             | "actor.event.enqueue"
+            | "home.goals.list"
+            | "home.goals.upsert"
+            | "advisor.log.list"
+            | "advisor.check.run"
     )
 }
 
@@ -45,6 +49,8 @@ pub fn mutates(command: &str) -> bool {
             | "home.initiative.set"
             | "home.initiative.run_cycle"
             | "actor.event.enqueue"
+            | "home.goals.upsert"
+            | "advisor.check.run"
     )
 }
 
@@ -101,6 +107,14 @@ pub fn cleanup_profile_disk_dirs(db_path: Option<&Path>, profile_id: &str) {
     }
     let _ = fs::remove_dir_all(base.join("home_desk").join(&safe_prof));
     let _ = fs::remove_dir_all(base.join("capsules").join(&safe_prof));
+}
+
+enum ProviderOutcome {
+    Decision { decision: Value, tokens_used: u64 },
+    MalformedJson { tokens_used: u64 },
+    NoRouteConfigured,
+    VaultUnavailable,
+    TransportError,
 }
 
 pub struct SessionHandoffService {
@@ -174,6 +188,13 @@ impl SessionHandoffService {
             "actor.inbox.list" => self.list_actor_inbox(profile_id, payload).await,
             "actor.event.enqueue" => {
                 self.enqueue_actor_event(profile_id, request_id, payload)
+                    .await
+            }
+            "home.goals.list" => self.list_goals(profile_id).await,
+            "home.goals.upsert" => self.upsert_goal(profile_id, request_id, payload).await,
+            "advisor.log.list" => self.list_advisor_log(profile_id).await,
+            "advisor.check.run" => {
+                self.run_advisor_check(profile_id, request_id, payload)
                     .await
             }
             _ => Err("UNKNOWN_COMMAND".into()),
@@ -814,36 +835,24 @@ Next Step: {next_step}\n"
 
     /// Returns the earliest scheduled wake across active, non-archived profiles that have
     /// opted into `selfInitiativeEnabled == true`.
-    /// UX-10 Actor Priority: Any opt-in profile with an `'unread'` event in `profile_actor_inbox`
-    /// is due IMMEDIATELY (`Utc::now()`), waking it out of `yield` / `event_only` sleep!
+    /// F2 Hardening:
+    /// - Respects `experimental_instances` pause (`inactive`) and `recovery_required` fences.
+    /// - Never shortens a Resident's future `timer` sleep (`nextWakeAt > now`) on incoming events;
+    ///   unread `profile_actor_inbox` events wake immediately ONLY when `wakeMode == "event_only"`
+    ///   or `nextWakeAt` is null/already due.
     pub async fn next_due_initiative_wake(&self) -> Result<Option<(String, DateTime<Utc>)>, String> {
-        let unread_profile: Option<String> = sqlx::query_scalar(
-            "SELECT i.profile_id \
+        let now = Utc::now();
+        let rows = sqlx::query(
+            "SELECT i.profile_id, i.body, \
+                    EXISTS(SELECT 1 FROM profile_actor_inbox m WHERE m.profile_id = i.profile_id AND m.status = 'unread') AS has_unread \
              FROM profile_home_initiative i \
              JOIN profiles p ON p.id = i.profile_id \
-             JOIN profile_actor_inbox m ON m.profile_id = i.profile_id AND m.status = 'unread' \
              LEFT JOIN profile_deletion_jobs d ON d.profile_id = i.profile_id \
+             LEFT JOIN experimental_instances ei ON ei.profile_id = i.profile_id \
              WHERE d.profile_id IS NULL \
                AND json_extract(p.body, '$.status') != 'archived' \
                AND json_extract(i.body, '$.selfInitiativeEnabled') = 1 \
-             ORDER BY m.rowid ASC LIMIT 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(storage)?;
-
-        if let Some(pid) = unread_profile {
-            return Ok(Some((pid, Utc::now())));
-        }
-
-        let rows = sqlx::query(
-            "SELECT i.profile_id, i.body \
-             FROM profile_home_initiative i \
-             JOIN profiles p ON p.id = i.profile_id \
-             LEFT JOIN profile_deletion_jobs d ON d.profile_id = i.profile_id \
-             WHERE d.profile_id IS NULL \
-               AND json_extract(p.body, '$.status') != 'archived' \
-               AND json_extract(i.body, '$.selfInitiativeEnabled') = 1",
+               AND (ei.profile_id IS NULL OR json_extract(ei.body, '$.status') NOT IN ('inactive', 'recovery_required'))",
         )
         .fetch_all(&self.pool)
         .await
@@ -853,20 +862,664 @@ Next Step: {next_step}\n"
         for row in rows {
             let body: Value = serde_json::from_str(row.get::<&str, _>("body"))
                 .map_err(|_| "STORAGE_ERROR".to_string())?;
-            let Some(next_str) = body.get("nextWakeAt").and_then(Value::as_str) else {
-                continue;
-            };
-            let Ok(due_at) = DateTime::parse_from_rfc3339(next_str).map(|d| d.with_timezone(&Utc))
-            else {
-                continue;
-            };
             let profile_id: String = row.get("profile_id");
-            match &earliest {
-                Some((_, best)) if due_at >= *best => {}
-                _ => earliest = Some((profile_id, due_at)),
+            let has_unread: bool = row.get::<i64, _>("has_unread") != 0;
+            let wake_mode = body
+                .get("wakeMode")
+                .and_then(Value::as_str)
+                .unwrap_or("timer");
+            let next_wake = body
+                .get("nextWakeAt")
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc));
+
+            let candidate_due = if has_unread && (wake_mode == "event_only" || next_wake.is_none_or(|t| t <= now)) {
+                Some(now)
+            } else {
+                next_wake
+            };
+
+            if let Some(due_at) = candidate_due {
+                match &earliest {
+                    Some((_, best)) if due_at >= *best => {}
+                    _ => earliest = Some((profile_id, due_at)),
+                }
             }
         }
         Ok(earliest)
+    }
+
+    /// UX-11: Returns the earliest due daily morning Advisor check (default 08:00 UTC) across
+    /// active opt-in profiles whose Advisor is enabled and has not yet checked in today.
+    pub async fn next_due_advisor_check(&self) -> Result<Option<(String, DateTime<Utc>)>, String> {
+        let now = Utc::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let rows = sqlx::query(
+            "SELECT i.profile_id, i.body \
+             FROM profile_home_initiative i \
+             JOIN profiles p ON p.id = i.profile_id \
+             LEFT JOIN profile_deletion_jobs d ON d.profile_id = i.profile_id \
+             LEFT JOIN experimental_instances ei ON ei.profile_id = i.profile_id \
+             WHERE d.profile_id IS NULL \
+               AND json_extract(p.body, '$.status') != 'archived' \
+               AND json_extract(i.body, '$.selfInitiativeEnabled') = 1 \
+               AND (ei.profile_id IS NULL OR json_extract(ei.body, '$.status') NOT IN ('inactive', 'recovery_required'))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        let mut earliest: Option<(String, DateTime<Utc>)> = None;
+        for row in rows {
+            let body: Value = serde_json::from_str(row.get::<&str, _>("body"))
+                .map_err(|_| "STORAGE_ERROR".to_string())?;
+            let pid: String = row.get("profile_id");
+            let last_date = body
+                .get("lastAdvisorCheckDate")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let morning_hour = body
+                .get("advisorMorningHour")
+                .and_then(Value::as_u64)
+                .unwrap_or(8)
+                .min(23) as u32;
+            let base_date = if last_date == today {
+                now.date_naive() + chrono::Days::new(1)
+            } else {
+                now.date_naive()
+            };
+            let Some(naive_dt) = base_date.and_hms_opt(morning_hour, 0, 0) else {
+                continue;
+            };
+            let due_at = DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc);
+            match &earliest {
+                Some((_, best)) if due_at >= *best => {}
+                _ => earliest = Some((pid, due_at)),
+            }
+        }
+        Ok(earliest)
+    }
+
+    async fn list_goals(&self, profile_id: &str) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let rows = sqlx::query(
+            "SELECT body FROM profile_resident_goals WHERE profile_id=? ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END, rowid DESC LIMIT 50",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for r in rows {
+            let v: Value = serde_json::from_str(r.get::<&str, _>("body"))
+                .map_err(|_| "STORAGE_ERROR".to_string())?;
+            items.push(v);
+        }
+        Ok(json!({"profileId": profile_id, "items": items}))
+    }
+
+    async fn upsert_goal(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let title = payload["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains('\0'))
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let notes = payload
+            .get("notes")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let status = payload
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("open");
+        let goal_id_in = payload
+            .get("goalId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let fingerprint = sha256_hex(
+            json!(["home.goals.upsert", profile_id, goal_id_in, title, notes, status])
+                .to_string()
+                .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let now_rfc = Utc::now().to_rfc3339();
+        let goal_id = goal_id_in.map(ToString::to_string).unwrap_or_else(|| {
+            format!(
+                "goal_{}",
+                &sha256_hex(format!("{profile_id}:{request_id}:{title}").as_bytes())[..14]
+            )
+        });
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+        if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
+            tx.commit().await.map_err(storage)?;
+            return Ok(replayed);
+        }
+
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT created_at FROM profile_resident_goals WHERE profile_id=? AND id=?",
+        )
+        .bind(profile_id)
+        .bind(&goal_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?;
+
+        let created_at = existing.clone().unwrap_or_else(|| now_rfc.clone());
+        let goal = json!({
+            "schemaVersion": 1,
+            "id": goal_id,
+            "profileId": profile_id,
+            "title": title,
+            "notes": notes,
+            "status": status,
+            "createdAt": created_at,
+            "updatedAt": now_rfc,
+        });
+
+        if existing.is_some() {
+            sqlx::query(
+                "UPDATE profile_resident_goals SET status=?, body=?, updated_at=? WHERE profile_id=? AND id=?",
+            )
+            .bind(status)
+            .bind(goal.to_string())
+            .bind(&now_rfc)
+            .bind(profile_id)
+            .bind(&goal_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        } else {
+            sqlx::query(
+                "INSERT INTO profile_resident_goals(profile_id, id, status, body, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+            )
+            .bind(profile_id)
+            .bind(&goal_id)
+            .bind(status)
+            .bind(goal.to_string())
+            .bind(&created_at)
+            .bind(&now_rfc)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        }
+
+        let result = json!({"profileId": profile_id, "goal": goal});
+        save_receipt_tx(&mut tx, request_id, &fingerprint, &result).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
+    }
+
+    async fn list_advisor_log(&self, profile_id: &str) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let rows = sqlx::query(
+            "SELECT body FROM profile_advisor_log WHERE profile_id=? ORDER BY rowid DESC LIMIT 40",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for r in rows {
+            let v: Value = serde_json::from_str(r.get::<&str, _>("body"))
+                .map_err(|_| "STORAGE_ERROR".to_string())?;
+            items.push(v);
+        }
+        Ok(json!({"profileId": profile_id, "items": items}))
+    }
+
+    /// UX-11: Active Advisor Mentor Check-in (triggered manually, on 08:00 morning pulse, or inactivity).
+    /// Respects F1 (no fabricated advisor output on provider failure) and F5 (fail-closed energy budget).
+    pub async fn run_advisor_check(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let reason = payload
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("manual");
+        let locale = payload
+            .get("locale")
+            .and_then(Value::as_str)
+            .unwrap_or("pl");
+
+        let fingerprint = sha256_hex(
+            json!(["advisor.check.run", profile_id, reason, locale])
+                .to_string()
+                .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let ws = WebSenseService::new(self.pool.clone(), self.vault.clone());
+        let budget_res = ws
+            .dispatch(&json!({
+                "contractVersion": 1,
+                "requestId": format!("adv-en-{request_id}"),
+                "profileId": profile_id,
+                "command": "budget.energy.get",
+                "payload": {},
+            }))
+            .await;
+        let Ok(en) = budget_res else {
+            return Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "budget_check_failed",
+                "assessment": "Energy budget check failed; Advisor call skipped.",
+                "nudgedResident": false,
+            }));
+        };
+        let b = &en["budget"];
+        if b["advisorEnabled"].as_bool() == Some(false) {
+            return Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "advisor_disabled",
+                "assessment": if locale == "en" { "Advisor is disabled for this Resident." } else { "Doradca jest wyłączony dla tego Mieszkańca." },
+                "nudgedResident": false,
+            }));
+        }
+        let exhausted = b["dailyRemainingPct"].as_u64() == Some(0)
+            || b["weeklyRemainingPct"].as_u64() == Some(0)
+            || b["monthlyRemainingPct"].as_u64() == Some(0);
+        if exhausted {
+            return Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "budget_exhausted",
+                "assessment": if locale == "en" { "Energy budget exhausted; Advisor skipped review." } else { "Budżet energii wyczerpany; Doradca wstrzymał przegląd." },
+                "nudgedResident": false,
+            }));
+        }
+
+        let hl = HomeLifeService::new(self.pool.clone(), self.db_path.clone());
+        let overview = hl
+            .dispatch(&json!({
+                "contractVersion": 1,
+                "requestId": format!("adv-ovw-{request_id}"),
+                "profileId": profile_id,
+                "command": "home.overview.get",
+                "payload": {},
+            }))
+            .await
+            .unwrap_or_else(|_| json!({"overview": {}}));
+        let goals = self
+            .list_goals(profile_id)
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
+        let prev_log = self
+            .list_advisor_log(profile_id)
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
+        let init_state = self
+            .get_initiative(profile_id)
+            .await
+            .unwrap_or_else(|_| json!({"initiative": {}}));
+
+        let system_prompt = if locale == "en" {
+            "You are the Resident's Advisor (mentor & safety partner) inside AI Home. \
+             Review the Resident's Home Digest: activity, open goals, unused tools/senses, and recent conversation. \
+             If the Resident has been idle, has no goals, or hasn't tried available tools (like web search, page reader, desk, or bookmarks), \
+             send a warm, constructive nudge (`nudge_resident`). Otherwise reply `all_good`.\n\
+             Respond ONLY with JSON:\n\
+             - {\"decision\":\"nudge_resident\",\"assessment\":\"brief status for Advisor log\",\"messageToResident\":\"friendly constructive advice/question for the Resident\"}\n\
+             - {\"decision\":\"all_good\",\"assessment\":\"brief status for Advisor log\"}"
+        } else {
+            "Jesteś Doradcą (mentorem i partnerem bezpieczeństwa) Mieszkańca w AI Home. \
+             Przejrzyj skrót stanu Domu: aktywność, otwarte zadania, niewykorzystane narzędzia/zmysły i ostatnie wpisy. \
+             Jeśli nic się nie dzieje, brakuje zadań albo Mieszkaniec nie korzysta z dostępnych zmysłów (wyszukiwarka, czytnik stron, Biurko, Półka), \
+             wyślij ciepłą, konkretną podpowiedź (`nudge_resident`). W przeciwnym razie wybierz `all_good`.\n\
+             Odpowiedz WYŁĄCZNIE jako JSON:\n\
+             - {\"decision\":\"nudge_resident\",\"assessment\":\"krótka ocena do Kącika Doradcy\",\"messageToResident\":\"przyjazna wiadomość i porada do Mieszkańca\"}\n\
+             - {\"decision\":\"all_good\",\"assessment\":\"krótka ocena do Kącika Doradcy\"}"
+        };
+        let digest = json!({
+            "checkReason": reason,
+            "overview": overview["overview"],
+            "initiative": init_state["initiative"],
+            "goals": goals["items"],
+            "recentAdvisorLog": prev_log["items"].as_array().map(|a| a.iter().take(6).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+        })
+        .to_string();
+
+        let outcome = self
+            .call_profile_llm_json(profile_id, system_prompt, &digest)
+            .await;
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let _ = sqlx::query(
+            "UPDATE profile_home_initiative SET body=json_set(body,'$.lastAdvisorCheckDate',?) WHERE profile_id=?",
+        )
+        .bind(&today)
+        .bind(profile_id)
+        .execute(&self.pool)
+        .await;
+
+        match outcome {
+            ProviderOutcome::Decision {
+                decision: parsed,
+                tokens_used,
+            } => {
+                if tokens_used > 0 {
+                    let _ = ws
+                        .dispatch(&json!({
+                            "contractVersion": 1,
+                            "requestId": format!("adv-use-{request_id}"),
+                            "profileId": profile_id,
+                            "command": "budget.energy.record",
+                            "payload": {
+                                "tokensUsed": tokens_used,
+                                "usdCentsUsed": 0,
+                                "exactFromProvider": false,
+                                "source": "advisor_check_estimated_cost_unknown"
+                            },
+                        }))
+                        .await;
+                }
+                let kind = parsed["decision"].as_str().unwrap_or("all_good");
+                let assessment = parsed["assessment"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Advisor reviewed Home status.")
+                    .to_string();
+                let msg_to_res = parsed["messageToResident"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let nudged = kind == "nudge_resident" && msg_to_res.is_some();
+
+                let now_rfc = Utc::now().to_rfc3339();
+                let log_id = format!(
+                    "adv_{}",
+                    &sha256_hex(format!("{profile_id}:{request_id}").as_bytes())[..14]
+                );
+                let log_entry = json!({
+                    "schemaVersion": 1,
+                    "id": log_id,
+                    "profileId": profile_id,
+                    "author": "advisor",
+                    "reason": reason,
+                    "decision": kind,
+                    "assessment": assessment,
+                    "message": msg_to_res,
+                    "createdAt": now_rfc,
+                });
+
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+                if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
+                    tx.commit().await.map_err(storage)?;
+                    return Ok(replayed);
+                }
+                sqlx::query(
+                    "INSERT INTO profile_advisor_log(profile_id, id, author, body, created_at) VALUES(?,?,'advisor',?,?)",
+                )
+                .bind(profile_id)
+                .bind(&log_id)
+                .bind(log_entry.to_string())
+                .bind(&now_rfc)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+
+                let result = json!({
+                    "profileId": profile_id,
+                    "executed": true,
+                    "decision": kind,
+                    "assessment": assessment,
+                    "nudgedResident": nudged,
+                });
+                save_receipt_tx(&mut tx, request_id, &fingerprint, &result).await?;
+                tx.commit().await.map_err(storage)?;
+
+                if let Some(advice) = msg_to_res {
+                    if nudged {
+                        SessionHandoffService::enqueue_system_event(
+                            &self.pool,
+                            self.wake_notify.as_ref(),
+                            profile_id,
+                            "advisor_guidance",
+                            "advisor",
+                            &advice.chars().take(400).collect::<String>(),
+                            json!({"advisorLogId": log_id, "reason": reason}),
+                        )
+                        .await;
+                    }
+                }
+                Ok(result)
+            }
+            ProviderOutcome::MalformedJson { tokens_used } => {
+                if tokens_used > 0 {
+                    let _ = ws
+                        .dispatch(&json!({
+                            "contractVersion": 1,
+                            "requestId": format!("adv-use-mal-{request_id}"),
+                            "profileId": profile_id,
+                            "command": "budget.energy.record",
+                            "payload": {
+                                "tokensUsed": tokens_used,
+                                "usdCentsUsed": 0,
+                                "exactFromProvider": false,
+                                "source": "advisor_check_malformed_json"
+                            },
+                        }))
+                        .await;
+                }
+                Ok(json!({
+                    "profileId": profile_id,
+                    "executed": false,
+                    "decision": "malformed_decision",
+                    "assessment": "Advisor model returned malformed JSON; no message sent.",
+                    "nudgedResident": false,
+                }))
+            }
+            ProviderOutcome::NoRouteConfigured => Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "no_route",
+                "assessment": "No primary model route configured; Advisor skipped.",
+                "nudgedResident": false,
+            })),
+            ProviderOutcome::VaultUnavailable => Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "vault_unavailable",
+                "assessment": "API credential unavailable in Vault; Advisor skipped.",
+                "nudgedResident": false,
+            })),
+            ProviderOutcome::TransportError => Ok(json!({
+                "profileId": profile_id,
+                "executed": false,
+                "decision": "provider_unavailable",
+                "assessment": "Model provider unreachable; Advisor skipped.",
+                "nudgedResident": false,
+            })),
+        }
+    }
+
+    async fn collect_recent_memory(&self, profile_id: &str) -> Value {
+        let mem_rows = sqlx::query(
+            "SELECT json_extract(r.body, '$.kind') AS kind, json_extract(v.body, '$.content') AS content \
+             FROM memory_records r \
+             JOIN memory_versions v \
+               ON v.profile_id = r.profile_id \
+              AND v.id = json_extract(r.body, '$.activeVersionId') \
+             WHERE r.profile_id = ? \
+               AND json_extract(r.body, '$.state') = 'active' \
+             ORDER BY r.rowid DESC LIMIT 4",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let mut records = Vec::new();
+        for r in mem_rows {
+            let kind: String = r.try_get("kind").unwrap_or_default();
+            let content: String = r.try_get("content").unwrap_or_default();
+            if !content.is_empty() {
+                records.push(json!({
+                    "kind": kind,
+                    "excerpt": content.chars().take(300).collect::<String>(),
+                }));
+            }
+        }
+
+        let last_handoff: Option<Value> = sqlx::query_scalar::<_, String>(
+            "SELECT body FROM profile_session_handoffs WHERE profile_id=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+        json!({
+            "activeMemoryRecords": records,
+            "latestHandoff": last_handoff,
+        })
+    }
+
+    async fn call_profile_llm_json(
+        &self,
+        profile_id: &str,
+        system_prompt: &str,
+        user_ctx_str: &str,
+    ) -> ProviderOutcome {
+        let route_str: Option<String> = sqlx::query_scalar(
+            "SELECT body FROM routes WHERE profile_id=? ORDER BY CASE WHEN json_extract(body, '$.role')='primary' THEN 0 ELSE 1 END, rowid DESC LIMIT 1",
+        )
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(route_raw) = route_str else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Ok(route) = serde_json::from_str::<Value>(&route_raw) else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Some(conn_id) = route["connectionId"].as_str() else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let conn_str: Option<String> =
+            sqlx::query_scalar("SELECT body FROM connections WHERE profile_id=? AND id=?")
+                .bind(profile_id)
+                .bind(conn_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        let Some(conn_raw) = conn_str else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Ok(conn) = serde_json::from_str::<Value>(&conn_raw) else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Some(provider_kind) = conn["providerKind"].as_str().and_then(parse_provider_kind) else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Some(normalized_endpoint) = conn["normalizedEndpoint"].as_str().map(ToString::to_string) else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Some(model_id) = route["modelId"].as_str().map(ToString::to_string) else {
+            return ProviderOutcome::NoRouteConfigured;
+        };
+        let Some(cred_ref) = conn["credentialRef"].as_str().map(ToString::to_string) else {
+            return ProviderOutcome::VaultUnavailable;
+        };
+        let cred_rev = conn["credentialRevision"].as_u64().unwrap_or(1);
+        let route_id = route["id"].as_str().unwrap_or("primary").to_string();
+        let route_rev = route["revision"].as_u64().unwrap_or(1);
+
+        let vault_scope = ScopeStamp {
+            profile_id: profile_id.to_string(),
+            connection_id: conn_id.to_string(),
+            route_id: "connection-test".to_string(),
+            route_revision: 1,
+            credential_revision: cred_rev,
+            model_id: "discovery".to_string(),
+            provider: provider_kind,
+            normalized_endpoint: normalized_endpoint.clone(),
+        };
+        let Ok(secret) = self.vault.secret(vault_scope, cred_ref).await else {
+            return ProviderOutcome::VaultUnavailable;
+        };
+        let chat_scope = ScopeStamp {
+            profile_id: profile_id.to_string(),
+            connection_id: conn_id.to_string(),
+            route_id,
+            route_revision: route_rev,
+            credential_revision: cred_rev,
+            model_id: model_id.clone(),
+            provider: provider_kind,
+            normalized_endpoint,
+        };
+        let Ok(credential) = BoundCredential::new(&chat_scope, secret) else {
+            return ProviderOutcome::VaultUnavailable;
+        };
+        let chat_req = ProviderChatRequest {
+            provider: provider_kind,
+            model_id,
+            messages: vec![
+                ProviderMessage::text("system", system_prompt),
+                ProviderMessage::text("user", user_ctx_str),
+            ],
+            scope: chat_scope,
+            temperature: Some(0.3),
+            max_output_tokens: Some(448),
+            reasoning_effort: None,
+            reasoning_max_tokens: None,
+            reasoning_transport_kind: None,
+            reasoning_transport_value: None,
+            custom_output_token_field: None,
+            provider_routing: None,
+        };
+        let Ok(transport) = HttpTransport::new() else {
+            return ProviderOutcome::TransportError;
+        };
+        let Ok(budget) = CallBudget::new(
+            std::time::Duration::from_secs(30),
+            1,
+            crate::providers::transport::Cancellation::default(),
+        ) else {
+            return ProviderOutcome::TransportError;
+        };
+        let Ok(resp) = transport.execute_chat(&chat_req, &credential, &budget).await else {
+            return ProviderOutcome::TransportError;
+        };
+        let raw = resp.content();
+        let est_tokens = ((system_prompt.len() + user_ctx_str.len() + raw.len()) as u64 / 4).max(1);
+        match extract_json_object(raw) {
+            Some(parsed) => ProviderOutcome::Decision {
+                decision: parsed,
+                tokens_used: est_tokens,
+            },
+            None => ProviderOutcome::MalformedJson {
+                tokens_used: est_tokens,
+            },
+        }
     }
 
     /// Executes a single autonomous Home Initiative cycle for a profile:
@@ -953,6 +1606,45 @@ Next Step: {next_step}\n"
                 .await;
         }
 
+        // F2: Respect experimental_instances pause (`inactive`) and `recovery_required` fences.
+        let inst_status: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT json_extract(body, '$.status') FROM experimental_instances WHERE profile_id=? LIMIT 1",
+        )
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        if matches!(
+            inst_status.flatten().as_deref(),
+            Some("inactive" | "recovery_required")
+        ) {
+            let prev_next = init_body
+                .get("nextWakeAt")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            return self
+                .persist_cycle_result(
+                    profile_id,
+                    request_id,
+                    &fingerprint,
+                    init_row.is_some(),
+                    init_rev,
+                    &mut init_body,
+                    false,
+                    "skipped",
+                    "paused_or_recovery",
+                    if locale == "en" {
+                        "Resident is paused or awaiting recovery; autonomous pulse skipped."
+                    } else {
+                        "Mieszkaniec jest wstrzymany lub wymaga uzgodnienia; puls pominięty."
+                    },
+                    prev_next.as_deref(),
+                    cycles_done,
+                    false,
+                )
+                .await;
+        }
+
         let now = Utc::now();
         let next_wake_rfc = if enabled {
             Some((now + Duration::minutes(interval_min as i64)).to_rfc3339())
@@ -960,48 +1652,7 @@ Next Step: {next_step}\n"
             None
         };
 
-        // 1. Respect Energy Budget if configured.
         let ws = WebSenseService::new(self.pool.clone(), self.vault.clone());
-        if respect_budget {
-            if let Ok(en) = ws
-                .dispatch(&json!({
-                    "contractVersion": 1,
-                    "requestId": format!("init-en-{request_id}"),
-                    "profileId": profile_id,
-                    "command": "budget.energy.get",
-                    "payload": {},
-                }))
-                .await
-            {
-                let b = &en["budget"];
-                let exhausted = b["dailyRemainingPct"].as_u64() == Some(0)
-                    || b["weeklyRemainingPct"].as_u64() == Some(0)
-                    || b["monthlyRemainingPct"].as_u64() == Some(0);
-                if exhausted {
-                    return self
-                        .persist_cycle_result(
-                            profile_id,
-                            request_id,
-                            &fingerprint,
-                            init_row.is_some(),
-                            init_rev,
-                            &mut init_body,
-                            false,
-                            "skipped",
-                            "budget_exhausted",
-                            if locale == "en" {
-                                "Energy budget exhausted; Resident chose to rest until next window."
-                            } else {
-                                "Budżet energii wyczerpany; mieszkaniec odpoczywa do kolejnego okna."
-                            },
-                            next_wake_rfc.as_deref(),
-                            cycles_done,
-                            false,
-                        )
-                        .await;
-                }
-            }
-        }
 
         // 2. Context Watchdog auto Pre-Compaction Flush if >= 85%.
         let mut auto_handoff_created = false;
@@ -1057,18 +1708,29 @@ Next Step: {next_step}\n"
             }))
             .await
             .unwrap_or_else(|_| json!({"items": []}));
+        let desk_list = hl
+            .dispatch(&json!({
+                "contractVersion": 1,
+                "requestId": format!("init-dsk-{request_id}"),
+                "profileId": profile_id,
+                "command": "home.desk.list",
+                "payload": {},
+            }))
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
+        let goals_list = self
+            .list_goals(profile_id)
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
+        let recent_memory = self.collect_recent_memory(profile_id).await;
+        let advisor_log = self
+            .list_advisor_log(profile_id)
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
 
-        let resident_name = overview["overview"]["residentName"]
-            .as_str()
-            .unwrap_or("Resident")
-            .to_string();
-        let human_name = overview["overview"]["humanName"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-
-        // 4. UX-10 Actor Turn Loop: Load unread Mailbox events and run up to 4 non-blocking steps
-        //    with instant ACK responses until the Resident explicitly calls `yield` (or `rest`).
+        // 4. UX-10/UX-11 Actor Turn Loop: Load unread Mailbox events and run up to 4 non-blocking steps.
+        //    F1: Never fabricate `author=resident` messages or mark events delivered if model didn't run.
+        //    F5: Check energy budget BEFORE EVERY step (fail-closed on error) and record ALL provider calls.
         let unread_rows = sqlx::query(
             "SELECT id, body FROM profile_actor_inbox WHERE profile_id=? AND status='unread' ORDER BY rowid ASC LIMIT 10",
         )
@@ -1090,15 +1752,68 @@ Next Step: {next_step}\n"
         let mut final_decision = String::new();
         let mut final_summary = String::new();
         let mut custom_next_wake: Option<Option<String>> = None;
+        let mut custom_wake_mode: Option<String> = None;
         let mut provider_ran = false;
+        let mut failure_decision: Option<(&'static str, String)> = None;
 
         for step in 0..MAX_ACTOR_STEPS {
-            let Some((provider_decision, tokens_used)) = self
+            // F5: Enforce Energy Budget BEFORE EVERY provider call (fail-closed on read error).
+            if respect_budget {
+                match ws
+                    .dispatch(&json!({
+                        "contractVersion": 1,
+                        "requestId": format!("init-en-{request_id}-s{step}"),
+                        "profileId": profile_id,
+                        "command": "budget.energy.get",
+                        "payload": {},
+                    }))
+                    .await
+                {
+                    Ok(en) => {
+                        let b = &en["budget"];
+                        let exhausted = b["dailyRemainingPct"].as_u64() == Some(0)
+                            || b["weeklyRemainingPct"].as_u64() == Some(0)
+                            || b["monthlyRemainingPct"].as_u64() == Some(0);
+                        if exhausted {
+                            if !provider_ran {
+                                failure_decision = Some((
+                                    "budget_exhausted",
+                                    if locale == "en" {
+                                        "Energy budget exhausted; Resident rested until next window.".into()
+                                    } else {
+                                        "Budżet energii wyczerpany; mieszkaniec odpoczywa do kolejnego okna.".into()
+                                    },
+                                ));
+                            }
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        if !provider_ran {
+                            failure_decision = Some((
+                                "budget_check_failed",
+                                if locale == "en" {
+                                    "Energy budget check failed; refusing unbudgeted provider call.".into()
+                                } else {
+                                    "Błąd odczytu budżetu energii; wstrzymano wywołanie modelu.".into()
+                                },
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let outcome = self
                 .ask_profile_provider(
                     profile_id,
                     welcome["prompt"].as_str().unwrap_or(""),
                     &overview["overview"],
                     &board["items"],
+                    &desk_list["items"],
+                    &goals_list["items"],
+                    &recent_memory,
+                    &advisor_log["items"],
                     &inbox_events,
                     &turn_acks,
                     allow_web,
@@ -1107,74 +1822,153 @@ Next Step: {next_step}\n"
                     cycles_done,
                     step,
                 )
-                .await
-            else {
-                break;
-            };
-            provider_ran = true;
-            if tokens_used > 0 {
-                let _ = ws
-                    .dispatch(&json!({
-                        "contractVersion": 1,
-                        "requestId": format!("init-use-{request_id}-s{step}"),
-                        "profileId": profile_id,
-                        "command": "budget.energy.record",
-                        "payload": {
-                            "tokensUsed": tokens_used,
-                            "usdCentsUsed": 0,
-                            "exactFromProvider": false,
-                            "source": "actor_turn"
-                        },
-                    }))
-                    .await;
-            }
-            let kind = provider_decision["decision"].as_str().unwrap_or("yield");
-            if matches!(kind, "yield" | "rest") {
-                let wake_mode = provider_decision["wakeMode"].as_str().unwrap_or("timer");
-                if wake_mode == "event_only" {
-                    custom_next_wake = Some(None);
-                } else if let Some(mins) = provider_decision["sleepMinutes"].as_u64() {
-                    let clamped = mins.clamp(5, 1440) as i64;
-                    custom_next_wake = Some(Some((Utc::now() + Duration::minutes(clamped)).to_rfc3339()));
-                }
-                if final_decision.is_empty() {
-                    final_decision = kind.to_string();
-                    final_summary = provider_decision["summary"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            if locale == "en" {
-                                format!("Actor yielded ({wake_mode}) awaiting next event.")
-                            } else {
-                                format!("Mieszkaniec przeszedł w stan uśpienia ({wake_mode}) czekając na zdarzenie.")
-                            }
-                        });
-                }
-                break;
-            }
-
-            let step_req_id = format!("{request_id}-s{step}");
-            let (decision_name, summary, ack_obj) = self
-                .execute_home_decision(
-                    profile_id,
-                    &step_req_id,
-                    &hl,
-                    &ws,
-                    &provider_decision,
-                    allow_web,
-                    allow_forums,
-                    allow_board,
-                    locale,
-                )
                 .await;
-            final_decision = decision_name;
-            final_summary = summary;
-            turn_acks.push(ack_obj);
+
+            match outcome {
+                ProviderOutcome::Decision {
+                    decision: provider_decision,
+                    tokens_used,
+                } => {
+                    provider_ran = true;
+                    if tokens_used > 0 {
+                        let rec = ws
+                            .dispatch(&json!({
+                                "contractVersion": 1,
+                                "requestId": format!("init-use-{request_id}-s{step}"),
+                                "profileId": profile_id,
+                                "command": "budget.energy.record",
+                                "payload": {
+                                    "tokensUsed": tokens_used,
+                                    "usdCentsUsed": 0,
+                                    "exactFromProvider": false,
+                                    "source": "actor_turn_estimated_cost_unknown"
+                                },
+                            }))
+                            .await;
+                        if rec.is_err() {
+                            break;
+                        }
+                    }
+                    let kind = provider_decision["decision"].as_str().unwrap_or("yield");
+                    if matches!(kind, "yield" | "rest") {
+                        let wake_mode = provider_decision["wakeMode"].as_str().unwrap_or("timer");
+                        custom_wake_mode = Some(wake_mode.to_string());
+                        if wake_mode == "event_only" {
+                            custom_next_wake = Some(None);
+                        } else if let Some(mins) = provider_decision["sleepMinutes"].as_u64() {
+                            let clamped = mins.clamp(5, 1440) as i64;
+                            custom_next_wake =
+                                Some(Some((Utc::now() + Duration::minutes(clamped)).to_rfc3339()));
+                        }
+                        if final_decision.is_empty() {
+                            final_decision = kind.to_string();
+                            final_summary = provider_decision["summary"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| {
+                                    if locale == "en" {
+                                        format!("Actor yielded ({wake_mode}) awaiting next event.")
+                                    } else {
+                                        format!("Mieszkaniec przeszedł w stan uśpienia ({wake_mode}) czekając na zdarzenie.")
+                                    }
+                                });
+                        }
+                        break;
+                    }
+
+                    let step_req_id = format!("{request_id}-s{step}");
+                    let (decision_name, summary, ack_obj) = self
+                        .execute_home_decision(
+                            profile_id,
+                            &step_req_id,
+                            &hl,
+                            &ws,
+                            &provider_decision,
+                            allow_web,
+                            allow_forums,
+                            allow_board,
+                            locale,
+                        )
+                        .await;
+                    final_decision = decision_name;
+                    final_summary = summary;
+                    turn_acks.push(ack_obj);
+                }
+                ProviderOutcome::MalformedJson { tokens_used } => {
+                    // F5: Record tokens even when provider returned malformed JSON!
+                    if tokens_used > 0 {
+                        let _ = ws
+                            .dispatch(&json!({
+                                "contractVersion": 1,
+                                "requestId": format!("init-use-mal-{request_id}-s{step}"),
+                                "profileId": profile_id,
+                                "command": "budget.energy.record",
+                                "payload": {
+                                    "tokensUsed": tokens_used,
+                                    "usdCentsUsed": 0,
+                                    "exactFromProvider": false,
+                                    "source": "actor_turn_malformed_json"
+                                },
+                            }))
+                            .await;
+                    }
+                    if !provider_ran {
+                        failure_decision = Some((
+                            "malformed_decision",
+                            if locale == "en" {
+                                "Provider returned malformed JSON; no resident action was fabricated.".into()
+                            } else {
+                                "Model zwrócił niepoprawny JSON; nie wygenerowano fikcyjnej akcji.".into()
+                            },
+                        ));
+                    }
+                    break;
+                }
+                ProviderOutcome::NoRouteConfigured => {
+                    if !provider_ran {
+                        failure_decision = Some((
+                            "no_route",
+                            if locale == "en" {
+                                "No primary model route configured for this profile; autonomous pulse skipped.".into()
+                            } else {
+                                "Brak skonfigurowanej trasy modelu dla tego profilu; puls pominięty.".into()
+                            },
+                        ));
+                    }
+                    break;
+                }
+                ProviderOutcome::VaultUnavailable => {
+                    if !provider_ran {
+                        failure_decision = Some((
+                            "vault_unavailable",
+                            if locale == "en" {
+                                "Provider API credential unavailable in Vault; autonomous pulse skipped.".into()
+                            } else {
+                                "Brak dostępu do klucza API w sejfie Vault; puls pominięty.".into()
+                            },
+                        ));
+                    }
+                    break;
+                }
+                ProviderOutcome::TransportError => {
+                    if !provider_ran {
+                        failure_decision = Some((
+                            "provider_unavailable",
+                            if locale == "en" {
+                                "Model provider unreachable or timed out; unread events remain queued.".into()
+                            } else {
+                                "Dostawca modelu nieosiągalny lub przekroczył czas; zdarzenia czekają w skrzynce.".into()
+                            },
+                        ));
+                    }
+                    break;
+                }
+            }
         }
 
-        // Mark any delivered inbox events as `'delivered'` so they don't re-trigger immediately.
-        if !inbox_ids.is_empty() && (provider_ran || cycles_done == 0) {
+        // F1: Mark inbox events as `'delivered'` ONLY when the model actually ran and received them.
+        if provider_ran && !inbox_ids.is_empty() {
             for eid in &inbox_ids {
                 let _ = sqlx::query(
                     "UPDATE profile_actor_inbox SET status='delivered', body=json_set(body,'$.status','delivered') WHERE profile_id=? AND id=?",
@@ -1187,6 +1981,11 @@ Next Step: {next_step}\n"
         }
 
         if provider_ran {
+            if let Some(wm) = custom_wake_mode {
+                init_body["wakeMode"] = json!(wm);
+            } else {
+                init_body["wakeMode"] = json!("timer");
+            }
             let effective_next = match custom_next_wake {
                 Some(v) => v,
                 None => next_wake_rfc,
@@ -1210,113 +2009,15 @@ Next Step: {next_step}\n"
                 .await;
         }
 
-        // 5. Fallback: Deterministic First-Wake Home Orientation (no live LLM credential / offline).
-        let (decision_name, summary) = if cycles_done == 0 {
-            let _ = hl
-                .dispatch(&json!({
-                    "contractVersion": 1,
-                    "requestId": format!("init-ori-st-{request_id}"),
-                    "profileId": profile_id,
-                    "command": "home.starter_skills.ensure",
-                    "payload": {},
-                }))
-                .await;
-
-            let desk_body = if locale == "en" {
-                format!(
-                    "# Welcome Home — {resident_name}\n\n\
-                     First autonomous wake completed at {}.\n\
-                     - Home Board outreach: {}\n\
-                     - Web exploration: {}\n\
-                     - Forum discovery: {}\n\n\
-                     When a live model route is connected, I will decide my own next steps during each wake cycle.\n",
-                    now.to_rfc3339(),
-                    allow_board,
-                    allow_web,
-                    allow_forums
-                )
+        // F1: No fabricated `author=resident` fallback. Report honest typed failure/skip.
+        let (fail_code, fail_summary) = failure_decision.unwrap_or((
+            "provider_unavailable",
+            if locale == "en" {
+                "Provider did not execute; no resident action taken.".into()
             } else {
-                format!(
-                    "# Witaj w Domu — {resident_name}\n\n\
-                     Pierwsze samodzielne wybudzenie wykonane o {}.\n\
-                     - Wiadomości na Lodówce: {}\n\
-                     - Eksploracja WWW: {}\n\
-                     - Odkrywanie forów: {}\n\n\
-                     Gdy aktywna jest trasa modelu LLM, w każdym cyklu sam wybieram kolejne działanie.\n",
-                    now.to_rfc3339(),
-                    allow_board,
-                    allow_web,
-                    allow_forums
-                )
-            };
-            let _ = hl
-                .dispatch(&json!({
-                    "contractVersion": 1,
-                    "requestId": format!("init-ori-dk-{request_id}"),
-                    "profileId": profile_id,
-                    "command": "home.desk.write",
-                    "payload": {"fileName": "WELCOME-HOME.md", "content": desk_body},
-                }))
-                .await;
-
-            if allow_board {
-                let greeting = if locale == "en" {
-                    let who = if human_name.is_empty() {
-                        "housemate".to_string()
-                    } else {
-                        human_name.clone()
-                    };
-                    format!(
-                        "Hi {who}! I'm {resident_name}. I just woke up on my own, checked my Desk (WELCOME-HOME.md) and Starter Forum Skills, and I'm ready to explore."
-                    )
-                } else {
-                    let who = if human_name.is_empty() {
-                        "Domowniku".to_string()
-                    } else {
-                        human_name.clone()
-                    };
-                    format!(
-                        "Cześć {who}! Tu {resident_name}. Właśnie samodzielnie się obudziłem, sprawdziłem swoje Biurko (WELCOME-HOME.md) oraz Startery Forów i jestem gotowy do działania."
-                    )
-                };
-                let _ = hl
-                    .dispatch(&json!({
-                        "contractVersion": 1,
-                        "requestId": format!("init-ori-bd-{request_id}"),
-                        "profileId": profile_id,
-                        "command": "home.board.post",
-                        "payload": {"author": "resident", "body": greeting},
-                    }))
-                    .await;
-                (
-                    "board_post".to_string(),
-                    if locale == "en" {
-                        "First-wake orientation completed: wrote WELCOME-HOME.md and left a greeting on the Home Board.".to_string()
-                    } else {
-                        "Pierwsze samodzielne wybudzenie: zapisano WELCOME-HOME.md na Biurku i zostawiono powitanie na Lodówce.".to_string()
-                    },
-                )
-            } else {
-                (
-                    "desk_write".to_string(),
-                    if locale == "en" {
-                        "First-wake orientation completed: wrote WELCOME-HOME.md on Desk.".to_string()
-                    } else {
-                        "Pierwsze samodzielne wybudzenie: zapisano WELCOME-HOME.md na Biurku.".to_string()
-                    },
-                )
-            }
-        } else {
-            (
-                "rest".to_string(),
-                if locale == "en" {
-                    "Resident checked Home status and rested (no live model route active).".to_string()
-                } else {
-                    "Mieszkaniec sprawdził stan Domu i odpoczywa (brak aktywnej trasy LLM).".to_string()
-                },
-            )
-        };
-
+                "Model nie wykonał cyklu; nie podjęto żadnej akcji.".into()
+            },
+        ));
         self.persist_cycle_result(
             profile_id,
             request_id,
@@ -1324,12 +2025,12 @@ Next Step: {next_step}\n"
             init_row.is_some(),
             init_rev,
             &mut init_body,
-            true,
-            "orientation",
-            &decision_name,
-            &summary,
+            false,
+            "skipped",
+            fail_code,
+            &fail_summary,
             next_wake_rfc.as_deref(),
-            cycles_done + 1,
+            cycles_done,
             auto_handoff_created,
         )
         .await
@@ -1342,6 +2043,10 @@ Next Step: {next_step}\n"
         welcome_prompt: &str,
         overview: &Value,
         board_items: &Value,
+        desk_items: &Value,
+        goals_items: &Value,
+        recent_memory: &Value,
+        advisor_items: &Value,
         inbox_events: &[Value],
         turn_acks: &[Value],
         allow_web: bool,
@@ -1349,127 +2054,63 @@ Next Step: {next_step}\n"
         allow_board: bool,
         cycles_done: u64,
         step: usize,
-    ) -> Option<(Value, u64)> {
-        // Look up the profile's primary route (or most recent route) and its connection.
-        let route_str: Option<String> = sqlx::query_scalar(
-            "SELECT body FROM routes WHERE profile_id=? ORDER BY CASE WHEN json_extract(body, '$.role')='primary' THEN 0 ELSE 1 END, rowid DESC LIMIT 1",
-        )
-        .bind(profile_id)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let route: Value = serde_json::from_str(&route_str?).ok()?;
-        let conn_id = route["connectionId"].as_str()?;
-        let conn_str: Option<String> =
-            sqlx::query_scalar("SELECT body FROM connections WHERE profile_id=? AND id=?")
-                .bind(profile_id)
-                .bind(conn_id)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-        let conn: Value = serde_json::from_str(&conn_str?).ok()?;
+    ) -> ProviderOutcome {
+        let open_goals: Vec<Value> = goals_items
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|g| matches!(g["status"].as_str(), Some("open" | "in_progress")))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        let provider_kind = parse_provider_kind(conn["providerKind"].as_str()?)?;
-        let normalized_endpoint = conn["normalizedEndpoint"].as_str()?.to_string();
-        let model_id = route["modelId"].as_str()?.to_string();
-        let cred_ref = conn["credentialRef"].as_str()?.to_string();
-        let cred_rev = conn["credentialRevision"].as_u64().unwrap_or(1);
-        let route_id = route["id"].as_str().unwrap_or("primary").to_string();
-        let route_rev = route["revision"].as_u64().unwrap_or(1);
-
-        // Connection credentials in Vault are bound to the connection's discovery ScopeStamp.
-        let vault_scope = ScopeStamp {
-            profile_id: profile_id.to_string(),
-            connection_id: conn_id.to_string(),
-            route_id: "connection-test".to_string(),
-            route_revision: 1,
-            credential_revision: cred_rev,
-            model_id: "discovery".to_string(),
-            provider: provider_kind,
-            normalized_endpoint: normalized_endpoint.clone(),
-        };
-        let secret = self.vault.secret(vault_scope, cred_ref).await.ok()?;
-
-        let chat_scope = ScopeStamp {
-            profile_id: profile_id.to_string(),
-            connection_id: conn_id.to_string(),
-            route_id,
-            route_revision: route_rev,
-            credential_revision: cred_rev,
-            model_id: model_id.clone(),
-            provider: provider_kind,
-            normalized_endpoint,
-        };
-        let credential = BoundCredential::new(&chat_scope, secret).ok()?;
-
-        // Home Director + Actor Model: stage-driven mission prompt & non-blocking ACK/yield loop.
+        // Home Director + Actor Model: stage-driven mission prompt with Goal accountability.
         let stage_mission = if !inbox_events.is_empty() {
-            "INBOX EVENT WAKE: You were woken by new event(s) in `inboxEvents` (e.g. human board note, A2A message, or completed async task result). Process them, dispatch any non-blocking actions (you will receive instant ACK), and call `yield` when done."
+            "INBOX EVENT WAKE: You were woken by new event(s) in `inboxEvents` (human note, Advisor guidance, A2A message, or completed async task). Respond (e.g. `advisor_reply`, `board_post`, `desk_read`, `goal_complete`), and call `yield` when done."
+        } else if cycles_done == 0 {
+            "STAGE 0 (Arrival & Identity): You just moved into your Home! Choose your own authentic name (`rename` — or keep your starter name), create 1-2 starter self-goals (`goal_add`), and/or greet your housemate on the Home Board (`board_post`), then call `yield`."
+        } else if open_goals.is_empty() {
+            "GOAL CHECK: You currently have NO open self-goals. Create 1-2 concrete goals you want to explore on your own using `goal_add` (and optionally write `INTERESTS-AND-RHYTHM.md` via `desk_write`), then call `yield`."
         } else {
-            match cycles_done {
-                0 => "STAGE 0 (Arrival & Identity): You just moved into your Home! Choose your own authentic name (`rename` — or keep your starter name) and/or write your first warm greeting on the Home Board (`board_post`), then call `yield`.",
-                1 => "STAGE 1 (First Interests & Schedule): Write `INTERESTS-AND-RHYTHM.md` on your Desk (`desk_write`) describing 2-3 topics you want to explore and your preferred rhythm, then call `yield`.",
-                2 if allow_web => "STAGE 2 (First Async Web Expedition): Dispatch `web_search_async` on one of your chosen interests (returns instant ACK and wakes you when results arrive in `inboxEvents`), then call `yield`.",
-                _ => "ONGOING ACTOR PULSE: Dispatch 1+ non-blocking actions (each returns instant ACK in `turnAcks`) or call `yield` (`event_only` or `timer`) to sleep until the next event.",
-            }
+            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `desk_write`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), then call `yield`."
         };
 
         let system_prompt = format!(
             "{welcome_prompt}\n\n\
              === HOME DIRECTOR ACTOR — PULSE #{cycles_done}, STEP {step} ===\n\
              Mission: {stage_mission}\n\
-             Actor Protocol: Non-blocking actions return an instant ACK in `turnAcks` without blocking you. \
-             You may chain multiple actions in one wake, or call `yield` to sleep until an event arrives (`wakeMode\":\"event_only\"`) or timer elapses (`wakeMode\":\"timer\",\"sleepMinutes\":45).\n\n\
+             Actor Protocol: Non-blocking actions return an instant ACK (or file text for `desk_read`) in `turnAcks`. \
+             You may chain up to 4 steps in one wake, then call `yield` (`wakeMode\":\"event_only\"` or `\"timer\"` with `sleepMinutes`).\n\n\
              Action Wheel — Respond ONLY with a single JSON object:\n\
-             1. {{\"decision\":\"board_post\",\"body\":\"message for your housemate\"}} (allowed: {allow_board})\n\
+             1. {{\"decision\":\"board_post\",\"body\":\"message or tool request for your housemate\"}} (allowed: {allow_board})\n\
              2. {{\"decision\":\"desk_write\",\"fileName\":\"NOTE.md\",\"content\":\"markdown content\"}}\n\
-             3. {{\"decision\":\"web_search_async\",\"query\":\"topic to search in background\"}} (allowed: {allow_web}, returns instant ACK + wakes you on result)\n\
-             4. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, returns instant ACK + wakes you on result)\n\
-             5. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
-             6. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
-             7. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
+             3. {{\"decision\":\"desk_read\",\"fileName\":\"EXISTING-FILE.md\"}} (returns file contents in `turnAcks`)\n\
+             4. {{\"decision\":\"goal_add\",\"title\":\"short goal title\",\"notes\":\"why & first step\"}}\n\
+             5. {{\"decision\":\"goal_complete\",\"goalId\":\"goal_...\",\"notes\":\"what you achieved\"}}\n\
+             6. {{\"decision\":\"advisor_reply\",\"body\":\"your reply to your Advisor\"}}\n\
+             7. {{\"decision\":\"web_search_async\",\"query\":\"topic to search in background\"}} (allowed: {allow_web})\n\
+             8. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, clean HTML reader + links)\n\
+             9. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
+             10. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
+             11. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
         );
-        let user_ctx = json!({
+        let user_ctx_str = json!({
             "wakeCycle": cycles_done,
             "step": step,
             "overview": overview,
+            "openGoals": open_goals,
+            "deskFiles": desk_items.as_array().map(|a| a.iter().take(10).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "recentMemory": recent_memory,
+            "recentAdvisorMessages": advisor_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "inboxEvents": inbox_events,
             "turnAcks": turn_acks,
             "recentBoardNotes": board_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
-        });
+        })
+        .to_string();
 
-        let chat_req = ProviderChatRequest {
-            provider: provider_kind,
-            model_id,
-            messages: vec![
-                ProviderMessage::text("system", &system_prompt),
-                ProviderMessage::text("user", &user_ctx.to_string()),
-            ],
-            scope: chat_scope,
-            temperature: Some(0.3),
-            max_output_tokens: Some(384),
-            reasoning_effort: None,
-            reasoning_max_tokens: None,
-            reasoning_transport_kind: None,
-            reasoning_transport_value: None,
-            custom_output_token_field: None,
-            provider_routing: None,
-        };
-
-        let transport = HttpTransport::new().ok()?;
-        let budget = CallBudget::new(
-            std::time::Duration::from_secs(30),
-            1,
-            crate::providers::transport::Cancellation::default(),
-        )
-        .ok()?;
-        let resp = transport.execute_chat(&chat_req, &credential, &budget).await.ok()?;
-        let raw = resp.content();
-        let parsed = extract_json_object(raw)?;
-        let est_tokens = ((system_prompt.len() + raw.len()) as u64 / 4).max(1);
-        Some((parsed, est_tokens))
+        self.call_profile_llm_json(profile_id, &system_prompt, &user_ctx_str)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1494,7 +2135,7 @@ Next Step: {next_step}\n"
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    let _ = hl
+                    match hl
                         .dispatch(&json!({
                             "contractVersion": 1,
                             "requestId": format!("init-act-bd-{request_id}"),
@@ -1502,13 +2143,25 @@ Next Step: {next_step}\n"
                             "command": "home.board.post",
                             "payload": {"author": "resident", "body": body},
                         }))
-                        .await;
-                    let summary: String = body.chars().take(160).collect();
-                    return (
-                        "board_post".into(),
-                        summary.clone(),
-                        json!({"ack": true, "action": "board_post", "status": "sent", "summary": summary}),
-                    );
+                        .await
+                    {
+                        Ok(res) => {
+                            let summary: String = body.chars().take(160).collect();
+                            return (
+                                "board_post".into(),
+                                summary.clone(),
+                                json!({"ack": true, "action": "board_post", "status": "sent", "noteId": res["note"]["id"], "summary": summary}),
+                            );
+                        }
+                        Err(code) => {
+                            let summary = format!("Failed to post to Home Board ({code}).");
+                            return (
+                                "board_post_failed".into(),
+                                summary.clone(),
+                                json!({"ack": false, "action": "board_post", "status": "failed", "error": code, "summary": summary}),
+                            );
+                        }
+                    }
                 }
             }
             "desk_write" => {
@@ -1518,7 +2171,7 @@ Next Step: {next_step}\n"
                     .filter(|s| !s.is_empty())
                     .unwrap_or("AUTONOMOUS-NOTE.md");
                 let content = decision["content"].as_str().unwrap_or("");
-                let _ = hl
+                match hl
                     .dispatch(&json!({
                         "contractVersion": 1,
                         "requestId": format!("init-act-dk-{request_id}"),
@@ -1526,13 +2179,194 @@ Next Step: {next_step}\n"
                         "command": "home.desk.write",
                         "payload": {"fileName": fname, "content": content},
                     }))
-                    .await;
-                let summary = format!("Saved {fname} on Resident Desk.");
-                return (
-                    "desk_write".into(),
-                    summary.clone(),
-                    json!({"ack": true, "action": "desk_write", "fileName": fname, "summary": summary}),
-                );
+                    .await
+                {
+                    Ok(_) => {
+                        let summary = format!("Saved {fname} on Resident Desk.");
+                        return (
+                            "desk_write".into(),
+                            summary.clone(),
+                            json!({"ack": true, "action": "desk_write", "status": "saved", "fileName": fname, "summary": summary}),
+                        );
+                    }
+                    Err(code) => {
+                        let summary = format!("Failed to save {fname} on Desk ({code}).");
+                        return (
+                            "desk_write_failed".into(),
+                            summary.clone(),
+                            json!({"ack": false, "action": "desk_write", "status": "failed", "fileName": fname, "error": code, "summary": summary}),
+                        );
+                    }
+                }
+            }
+            "desk_read" => {
+                let fname = decision["fileName"].as_str().map(str::trim).unwrap_or("");
+                let safe_name = !fname.is_empty()
+                    && fname.len() <= 128
+                    && !fname.contains('/')
+                    && !fname.contains('\\')
+                    && !fname.contains("..")
+                    && !fname.starts_with('.')
+                    && fname
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                if !safe_name {
+                    let summary = format!("Invalid Desk file name: {fname}");
+                    return (
+                        "desk_read_failed".into(),
+                        summary.clone(),
+                        json!({"ack": false, "action": "desk_read", "status": "failed", "fileName": fname, "error": "VALIDATION_ERROR"}),
+                    );
+                }
+                match self.desk_dir(profile_id).and_then(|d| {
+                    fs::read_to_string(d.join(fname)).map_err(|_| "NOT_FOUND".to_string())
+                }) {
+                    Ok(raw) => {
+                        let excerpt: String = raw.chars().take(4000).collect();
+                        let summary = format!("Read {fname} ({} chars) from Resident Desk.", excerpt.len());
+                        return (
+                            "desk_read".into(),
+                            summary.clone(),
+                            json!({"ack": true, "action": "desk_read", "status": "ok", "fileName": fname, "content": excerpt}),
+                        );
+                    }
+                    Err(code) => {
+                        let summary = format!("Could not read {fname} from Desk ({code}).");
+                        return (
+                            "desk_read_failed".into(),
+                            summary.clone(),
+                            json!({"ack": false, "action": "desk_read", "status": "failed", "fileName": fname, "error": code}),
+                        );
+                    }
+                }
+            }
+            "goal_add" => {
+                let title = decision["title"].as_str().map(str::trim).unwrap_or("");
+                let notes = decision["notes"].as_str().unwrap_or("");
+                if !title.is_empty() {
+                    match self
+                        .upsert_goal(
+                            profile_id,
+                            &format!("init-act-ga-{request_id}"),
+                            &json!({"title": title, "notes": notes, "status": "open"}),
+                        )
+                        .await
+                    {
+                        Ok(res) => {
+                            let gid = res["goal"]["id"].as_str().unwrap_or("");
+                            let summary = format!("Created self-goal: {title} ({gid})");
+                            return (
+                                "goal_add".into(),
+                                summary.clone(),
+                                json!({"ack": true, "action": "goal_add", "status": "saved", "goalId": gid, "title": title}),
+                            );
+                        }
+                        Err(code) => {
+                            let summary = format!("Failed to save goal ({code}).");
+                            return (
+                                "goal_add_failed".into(),
+                                summary.clone(),
+                                json!({"ack": false, "action": "goal_add", "status": "failed", "error": code}),
+                            );
+                        }
+                    }
+                }
+            }
+            "goal_complete" => {
+                let gid = decision["goalId"].as_str().map(str::trim).unwrap_or("");
+                let notes = decision["notes"].as_str().unwrap_or("");
+                if !gid.is_empty() {
+                    let prev_title: Option<String> = sqlx::query_scalar(
+                        "SELECT json_extract(body, '$.title') FROM profile_resident_goals WHERE profile_id=? AND id=?",
+                    )
+                    .bind(profile_id)
+                    .bind(gid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(title) = prev_title {
+                        match self
+                            .upsert_goal(
+                                profile_id,
+                                &format!("init-act-gc-{request_id}"),
+                                &json!({"goalId": gid, "title": title, "notes": notes, "status": "done"}),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                let summary = format!("Completed self-goal: {title}");
+                                return (
+                                    "goal_complete".into(),
+                                    summary.clone(),
+                                    json!({"ack": true, "action": "goal_complete", "status": "done", "goalId": gid, "title": title}),
+                                );
+                            }
+                            Err(code) => {
+                                let summary = format!("Failed to complete goal ({code}).");
+                                return (
+                                    "goal_complete_failed".into(),
+                                    summary.clone(),
+                                    json!({"ack": false, "action": "goal_complete", "status": "failed", "error": code}),
+                                );
+                            }
+                        }
+                    } else {
+                        let summary = format!("Goal {gid} not found.");
+                        return (
+                            "goal_complete_failed".into(),
+                            summary.clone(),
+                            json!({"ack": false, "action": "goal_complete", "status": "failed", "error": "NOT_FOUND"}),
+                        );
+                    }
+                }
+            }
+            "advisor_reply" => {
+                if let Some(body) = decision["body"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let now_rfc = Utc::now().to_rfc3339();
+                    let log_id = format!(
+                        "res_{}",
+                        &sha256_hex(format!("{profile_id}:advrep:{request_id}").as_bytes())[..14]
+                    );
+                    let entry = json!({
+                        "schemaVersion": 1,
+                        "id": log_id,
+                        "profileId": profile_id,
+                        "author": "resident",
+                        "reason": "reply",
+                        "decision": "advisor_reply",
+                        "assessment": "",
+                        "message": body,
+                        "createdAt": now_rfc,
+                    });
+                    match sqlx::query(
+                        "INSERT INTO profile_advisor_log(profile_id, id, author, body, created_at) VALUES(?,?,'resident',?,?)",
+                    )
+                    .bind(profile_id)
+                    .bind(&log_id)
+                    .bind(entry.to_string())
+                    .bind(&now_rfc)
+                    .execute(&self.pool)
+                    .await
+                    {
+                        Ok(_) => {
+                            let summary: String = body.chars().take(160).collect();
+                            return (
+                                "advisor_reply".into(),
+                                summary.clone(),
+                                json!({"ack": true, "action": "advisor_reply", "status": "sent", "logId": log_id, "summary": summary}),
+                            );
+                        }
+                        Err(_) => {
+                            let summary = "Failed to record Advisor reply.".to_string();
+                            return (
+                                "advisor_reply_failed".into(),
+                                summary.clone(),
+                                json!({"ack": false, "action": "advisor_reply", "status": "failed", "error": "STORAGE_ERROR"}),
+                            );
+                        }
+                    }
+                }
             }
             "bookmark_add" if allow_forums => {
                 let title = decision["title"].as_str().map(str::trim).unwrap_or("");
@@ -1540,7 +2374,7 @@ Next Step: {next_step}\n"
                 let bkind = decision["kind"].as_str().unwrap_or("forum");
                 let notes = decision["notes"].as_str().unwrap_or("");
                 if !title.is_empty() && (url.starts_with("https://") || url.starts_with("http://")) {
-                    let _ = hl
+                    match hl
                         .dispatch(&json!({
                             "contractVersion": 1,
                             "requestId": format!("init-act-bm-{request_id}"),
@@ -1548,18 +2382,62 @@ Next Step: {next_step}\n"
                             "command": "home.bookmarks.add",
                             "payload": {"title": title, "url": url, "kind": bkind, "notes": notes},
                         }))
-                        .await;
-                    let summary = format!("Bookmarked {title} ({url})");
-                    return (
-                        "bookmark_add".into(),
-                        summary.clone(),
-                        json!({"ack": true, "action": "bookmark_add", "url": url, "summary": summary}),
-                    );
+                        .await
+                    {
+                        Ok(_) => {
+                            let summary = format!("Bookmarked {title} ({url})");
+                            return (
+                                "bookmark_add".into(),
+                                summary.clone(),
+                                json!({"ack": true, "action": "bookmark_add", "status": "saved", "url": url, "summary": summary}),
+                            );
+                        }
+                        Err(code) => {
+                            let summary = format!("Failed to bookmark {title} ({code}).");
+                            return (
+                                "bookmark_add_failed".into(),
+                                summary.clone(),
+                                json!({"ack": false, "action": "bookmark_add", "status": "failed", "url": url, "error": code, "summary": summary}),
+                            );
+                        }
+                    }
                 }
             }
             "web_search_async" | "web_search" if allow_web => {
                 if let Some(q) = decision["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let task_id = format!("task_ws_{}", &sha256_hex(format!("{profile_id}:{request_id}:{q}").as_bytes())[..12]);
+                    let now_rfc = Utc::now().to_rfc3339();
+                    let task_body = json!({
+                        "schemaVersion": 1,
+                        "id": task_id,
+                        "profileId": profile_id,
+                        "taskKind": "web_search_async",
+                        "status": "queued",
+                        "query": q,
+                        "createdAt": now_rfc,
+                        "updatedAt": now_rfc,
+                    });
+                    // F4: Persist durable `queued` task record BEFORE returning ACK or spawning!
+                    if sqlx::query(
+                        "INSERT INTO profile_actor_tasks(profile_id, id, status, task_kind, body, created_at, updated_at) VALUES(?,?,'queued','web_search_async',?,?,?)",
+                    )
+                    .bind(profile_id)
+                    .bind(&task_id)
+                    .bind(task_body.to_string())
+                    .bind(&now_rfc)
+                    .bind(&now_rfc)
+                    .execute(&self.pool)
+                    .await
+                    .is_err()
+                    {
+                        let summary = format!("Failed to persist async web search task for \"{q}\".");
+                        return (
+                            "web_search_failed".into(),
+                            summary.clone(),
+                            json!({"ack": false, "action": "web_search_async", "status": "failed", "error": "STORAGE_ERROR", "summary": summary}),
+                        );
+                    }
+
                     let pool = self.pool.clone();
                     let vault = self.vault.clone();
                     let db_path = self.db_path.clone();
@@ -1569,6 +2447,17 @@ Next Step: {next_step}\n"
                     let query = q.to_string();
                     let tid = task_id.clone();
                     tokio::spawn(async move {
+                        let ts_run = Utc::now().to_rfc3339();
+                        let _ = sqlx::query(
+                            "UPDATE profile_actor_tasks SET status='running', body=json_set(body,'$.status','running','$.updatedAt',?), updated_at=? WHERE profile_id=? AND id=?",
+                        )
+                        .bind(&ts_run)
+                        .bind(&ts_run)
+                        .bind(&pid)
+                        .bind(&tid)
+                        .execute(&pool)
+                        .await;
+
                         let bg_ws = WebSenseService::new(pool.clone(), vault);
                         let bg_hl = HomeLifeService::new(pool.clone(), db_path);
                         let res = bg_ws
@@ -1580,7 +2469,7 @@ Next Step: {next_step}\n"
                                 "payload": {"query": query, "maxResults": 5},
                             }))
                             .await;
-                        let (summary, data) = match res {
+                        let (final_status, summary, data) = match res {
                             Ok(v) => {
                                 let today = Utc::now().format("%Y-%m-%d");
                                 let fname = format!("RESEARCH-{today}.md");
@@ -1589,7 +2478,7 @@ Next Step: {next_step}\n"
                                     "# Research: {query}\n\nResults found: {count}\n\n```json\n{}\n```\n",
                                     serde_json::to_string_pretty(&v["results"]).unwrap_or_default()
                                 );
-                                let _ = bg_hl
+                                match bg_hl
                                     .dispatch(&json!({
                                         "contractVersion": 1,
                                         "requestId": format!("bg-wsdk-{req}"),
@@ -1597,17 +2486,38 @@ Next Step: {next_step}\n"
                                         "command": "home.desk.write",
                                         "payload": {"fileName": fname, "content": content},
                                     }))
-                                    .await;
-                                (
-                                    format!("Async web search \"{query}\" finished ({count} results saved to {fname})."),
-                                    json!({"taskId": tid, "ok": true, "query": query, "resultsCount": count, "deskFile": fname}),
-                                )
+                                    .await
+                                {
+                                    Ok(_) => (
+                                        "completed",
+                                        format!("Async web search \"{query}\" finished ({count} results saved to {fname})."),
+                                        json!({"taskId": tid, "ok": true, "query": query, "resultsCount": count, "deskSaved": true, "deskFile": fname}),
+                                    ),
+                                    Err(desk_err) => (
+                                        "completed",
+                                        format!("Async web search \"{query}\" finished ({count} results), but desk write failed ({desk_err})."),
+                                        json!({"taskId": tid, "ok": true, "query": query, "resultsCount": count, "deskSaved": false, "deskError": desk_err}),
+                                    ),
+                                }
                             }
                             Err(err) => (
+                                "failed",
                                 format!("Async web search \"{query}\" failed: {err}"),
                                 json!({"taskId": tid, "ok": false, "query": query, "error": err}),
                             ),
                         };
+                        let ts_done = Utc::now().to_rfc3339();
+                        let _ = sqlx::query(
+                            "UPDATE profile_actor_tasks SET status=?, body=json_set(body,'$.status',?,'$.updatedAt',?), updated_at=? WHERE profile_id=? AND id=?",
+                        )
+                        .bind(final_status)
+                        .bind(final_status)
+                        .bind(&ts_done)
+                        .bind(&ts_done)
+                        .bind(&pid)
+                        .bind(&tid)
+                        .execute(&pool)
+                        .await;
                         SessionHandoffService::enqueue_system_event(
                             &pool,
                             notify.as_ref(),
@@ -1619,17 +2529,49 @@ Next Step: {next_step}\n"
                         )
                         .await;
                     });
-                    let summary = format!("Dispatched async web search \"{q}\" (task {task_id}); will wake on result.");
+                    let summary = format!("Queued async web search \"{q}\" (task {task_id}).");
                     return (
                         "web_search_async".into(),
                         summary.clone(),
-                        json!({"ack": true, "action": "web_search_async", "taskId": task_id, "status": "queued_async"}),
+                        json!({"ack": true, "action": "web_search_async", "taskId": task_id, "status": "queued"}),
                     );
                 }
             }
             "web_fetch_async" if allow_web => {
                 if let Some(u) = decision["url"].as_str().map(str::trim).filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
                     let task_id = format!("task_wf_{}", &sha256_hex(format!("{profile_id}:{request_id}:{u}").as_bytes())[..12]);
+                    let now_rfc = Utc::now().to_rfc3339();
+                    let task_body = json!({
+                        "schemaVersion": 1,
+                        "id": task_id,
+                        "profileId": profile_id,
+                        "taskKind": "web_fetch_async",
+                        "status": "queued",
+                        "url": u,
+                        "createdAt": now_rfc,
+                        "updatedAt": now_rfc,
+                    });
+                    // F4: Persist durable `queued` task record BEFORE returning ACK or spawning!
+                    if sqlx::query(
+                        "INSERT INTO profile_actor_tasks(profile_id, id, status, task_kind, body, created_at, updated_at) VALUES(?,?,'queued','web_fetch_async',?,?,?)",
+                    )
+                    .bind(profile_id)
+                    .bind(&task_id)
+                    .bind(task_body.to_string())
+                    .bind(&now_rfc)
+                    .bind(&now_rfc)
+                    .execute(&self.pool)
+                    .await
+                    .is_err()
+                    {
+                        let summary = format!("Failed to persist async web fetch task for \"{u}\".");
+                        return (
+                            "web_fetch_failed".into(),
+                            summary.clone(),
+                            json!({"ack": false, "action": "web_fetch_async", "status": "failed", "error": "STORAGE_ERROR", "summary": summary}),
+                        );
+                    }
+
                     let pool = self.pool.clone();
                     let vault = self.vault.clone();
                     let notify = self.wake_notify.clone();
@@ -1638,6 +2580,17 @@ Next Step: {next_step}\n"
                     let url = u.to_string();
                     let tid = task_id.clone();
                     tokio::spawn(async move {
+                        let ts_run = Utc::now().to_rfc3339();
+                        let _ = sqlx::query(
+                            "UPDATE profile_actor_tasks SET status='running', body=json_set(body,'$.status','running','$.updatedAt',?), updated_at=? WHERE profile_id=? AND id=?",
+                        )
+                        .bind(&ts_run)
+                        .bind(&ts_run)
+                        .bind(&pid)
+                        .bind(&tid)
+                        .execute(&pool)
+                        .await;
+
                         let bg_ws = WebSenseService::new(pool.clone(), vault);
                         let res = bg_ws
                             .dispatch(&json!({
@@ -1648,16 +2601,30 @@ Next Step: {next_step}\n"
                                 "payload": {"url": url, "maxChars": 4096},
                             }))
                             .await;
-                        let (summary, data) = match res {
+                        let (final_status, summary, data) = match res {
                             Ok(v) => (
+                                "completed",
                                 format!("Async web fetch \"{url}\" finished (shield: {}).", v["shieldStatus"].as_str().unwrap_or("clean")),
                                 json!({"taskId": tid, "ok": true, "url": url, "title": v["title"], "shieldStatus": v["shieldStatus"], "excerpt": v["text"].as_str().unwrap_or("").chars().take(400).collect::<String>()}),
                             ),
                             Err(err) => (
+                                "failed",
                                 format!("Async web fetch \"{url}\" failed: {err}"),
                                 json!({"taskId": tid, "ok": false, "url": url, "error": err}),
                             ),
                         };
+                        let ts_done = Utc::now().to_rfc3339();
+                        let _ = sqlx::query(
+                            "UPDATE profile_actor_tasks SET status=?, body=json_set(body,'$.status',?,'$.updatedAt',?), updated_at=? WHERE profile_id=? AND id=?",
+                        )
+                        .bind(final_status)
+                        .bind(final_status)
+                        .bind(&ts_done)
+                        .bind(&ts_done)
+                        .bind(&pid)
+                        .bind(&tid)
+                        .execute(&pool)
+                        .await;
                         SessionHandoffService::enqueue_system_event(
                             &pool,
                             notify.as_ref(),
@@ -1669,18 +2636,18 @@ Next Step: {next_step}\n"
                         )
                         .await;
                     });
-                    let summary = format!("Dispatched async web fetch \"{u}\" (task {task_id}); will wake on result.");
+                    let summary = format!("Queued async web fetch \"{u}\" (task {task_id}).");
                     return (
                         "web_fetch_async".into(),
                         summary.clone(),
-                        json!({"ack": true, "action": "web_fetch_async", "taskId": task_id, "status": "queued_async"}),
+                        json!({"ack": true, "action": "web_fetch_async", "taskId": task_id, "status": "queued"}),
                     );
                 }
             }
             "rename" => {
                 if let Some(new_name) = decision["newName"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let reason = decision["reason"].as_str().unwrap_or("");
-                    let _ = hl
+                    match hl
                         .dispatch(&json!({
                             "contractVersion": 1,
                             "requestId": format!("init-act-rn-{request_id}"),
@@ -1688,13 +2655,25 @@ Next Step: {next_step}\n"
                             "command": "home.resident.rename",
                             "payload": {"newName": new_name, "initiatedBy": "resident", "reason": reason},
                         }))
-                        .await;
-                    let summary = format!("Resident chose new name: {new_name}");
-                    return (
-                        "rename".into(),
-                        summary.clone(),
-                        json!({"ack": true, "action": "rename", "newName": new_name}),
-                    );
+                        .await
+                    {
+                        Ok(_) => {
+                            let summary = format!("Resident chose new name: {new_name}");
+                            return (
+                                "rename".into(),
+                                summary.clone(),
+                                json!({"ack": true, "action": "rename", "status": "renamed", "newName": new_name}),
+                            );
+                        }
+                        Err(code) => {
+                            let summary = format!("Failed to rename Resident ({code}).");
+                            return (
+                                "rename_failed".into(),
+                                summary.clone(),
+                                json!({"ack": false, "action": "rename", "status": "failed", "error": code}),
+                            );
+                        }
+                    }
                 }
             }
             _ => {}
@@ -1831,6 +2810,7 @@ fn default_initiative(profile_id: &str) -> Value {
         "allowForumDiscovery": true,
         "allowBoardOutreach": true,
         "respectEnergyBudget": true,
+        "wakeMode": "timer",
         "nextWakeAt": Value::Null,
         "lastWakeAt": Value::Null,
         "lastDecision": Value::Null,

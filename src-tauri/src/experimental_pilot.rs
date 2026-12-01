@@ -3288,30 +3288,32 @@ pub fn spawn_autonomous_wake_scheduler(
             }
             let next_pilot = pilot.next_scheduled_wake().await.ok().flatten();
             let next_init = initiative.next_due_initiative_wake().await.ok().flatten();
+            let next_adv = initiative.next_due_advisor_check().await.ok().flatten();
             enum WakeTarget {
                 Pilot(DateTime<Utc>),
                 Initiative(String, DateTime<Utc>),
+                Advisor(String, DateTime<Utc>),
             }
-            let next = match (next_pilot, next_init) {
-                (None, None) => None,
-                (Some((_, p_at)), None) => Some(WakeTarget::Pilot(p_at)),
-                (None, Some((pid, i_at))) => Some(WakeTarget::Initiative(pid, i_at)),
-                (Some((_, p_at)), Some((pid, i_at))) => {
-                    if i_at < p_at {
-                        Some(WakeTarget::Initiative(pid, i_at))
-                    } else {
-                        Some(WakeTarget::Pilot(p_at))
-                    }
-                }
+            let mut next: Option<WakeTarget> = next_pilot.map(|(_, at)| WakeTarget::Pilot(at));
+            let target_time = |t: &WakeTarget| match t {
+                WakeTarget::Pilot(at) | WakeTarget::Initiative(_, at) | WakeTarget::Advisor(_, at) => *at,
             };
+            if let Some((pid, i_at)) = next_init {
+                if next.as_ref().is_none_or(|cur| i_at < target_time(cur)) {
+                    next = Some(WakeTarget::Initiative(pid, i_at));
+                }
+            }
+            if let Some((pid, a_at)) = next_adv {
+                if next.as_ref().is_none_or(|cur| a_at < target_time(cur)) {
+                    next = Some(WakeTarget::Advisor(pid, a_at));
+                }
+            }
             match next {
                 None => {
                     notify.notified().await;
                 }
                 Some(target) => {
-                    let due_at = match &target {
-                        WakeTarget::Pilot(at) | WakeTarget::Initiative(_, at) => *at,
-                    };
+                    let due_at = target_time(&target);
                     let now = Utc::now();
                     if due_at > now {
                         let wait_ms = (due_at - now).num_milliseconds().max(50) as u64;
@@ -3335,6 +3337,15 @@ pub fn spawn_autonomous_wake_scheduler(
                                 let req_id = format!("auto-init-{pid}-{}", Utc::now().timestamp_millis());
                                 let outcome = initiative
                                     .run_initiative_cycle(&pid, &req_id, &json!({"force": false, "locale": "pl"}))
+                                    .await
+                                    .ok();
+                                outcome.is_none()
+                                    || outcome.as_ref().is_some_and(|v| v["executed"].as_bool() != Some(true))
+                            }
+                            WakeTarget::Advisor(pid, _) => {
+                                let req_id = format!("auto-adv-{pid}-{}", Utc::now().timestamp_millis());
+                                let outcome = initiative
+                                    .run_advisor_check(&pid, &req_id, &json!({"reason": "morning_pulse", "locale": "pl"}))
                                     .await
                                     .ok();
                                 outcome.is_none()

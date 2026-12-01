@@ -312,6 +312,10 @@ impl Application {
                 | "home.initiative.run_cycle"
                 | "actor.inbox.list"
                 | "actor.event.enqueue"
+                | "home.goals.list"
+                | "home.goals.upsert"
+                | "advisor.log.list"
+                | "advisor.check.run"
         ) {
             let sh = crate::session_handoff::SessionHandoffService::new(
                 self.store.pool.clone(),

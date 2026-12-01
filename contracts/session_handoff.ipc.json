@@ -187,7 +187,7 @@
       "payload": {
         "type": "object",
         "properties": {
-          "eventKind": {"enum": ["human_board_note", "a2a_message", "async_task_result", "system_notice"]},
+          "eventKind": {"enum": ["human_board_note", "a2a_message", "async_task_result", "advisor_guidance", "system_notice"]},
           "source": {"type": "string", "minLength": 1, "maxLength": 128},
           "summary": {"type": "string", "minLength": 1, "maxLength": 1024},
           "data": {"type": "object"}
@@ -204,6 +204,89 @@
           "queued": {"type": "boolean"}
         },
         "required": ["profileId", "ack", "eventId", "queued"],
+        "additionalProperties": false
+      }
+    },
+    "home.goals.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.goals.upsert": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "goalId": {"type": "string", "maxLength": 128},
+          "title": {"type": "string", "minLength": 1, "maxLength": 256},
+          "notes": {"type": "string", "maxLength": 1024},
+          "status": {"enum": ["open", "in_progress", "done", "dropped"]}
+        },
+        "required": ["title"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "goal": {"type": "object"}
+        },
+        "required": ["profileId", "goal"],
+        "additionalProperties": false
+      }
+    },
+    "advisor.log.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "advisor.check.run": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "reason": {"enum": ["morning_pulse", "inactivity", "manual"]},
+          "locale": {"enum": ["pl", "en"]}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "executed": {"type": "boolean"},
+          "decision": {"type": "string", "minLength": 1},
+          "assessment": {"type": "string"},
+          "nudgedResident": {"type": "boolean"}
+        },
+        "required": ["profileId", "executed", "decision", "assessment", "nudgedResident"],
         "additionalProperties": false
       }
     }

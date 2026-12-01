@@ -270,7 +270,7 @@ async fn autonomous_first_wake_orientation_budget_guard_and_replay() {
     assert_eq!(en.response["ok"], true);
     assert!(en.response["result"]["initiative"]["nextWakeAt"].is_string());
 
-    // 3. Trigger first autonomous cycle -> Resident writes WELCOME-HOME.md and greets on Home Board.
+    // 3. F1: Without a configured model route, run_cycle returns honest `no_route` (no fake resident post!).
     let run1 = app
         .dispatch(json!({
             "contractVersion": 1,
@@ -281,13 +281,12 @@ async fn autonomous_first_wake_orientation_budget_guard_and_replay() {
         }))
         .await;
     assert_eq!(run1.response["ok"], true, "run_cycle failed: {}", run1.response);
-    assert_eq!(run1.response["result"]["executed"], true);
-    assert_eq!(run1.response["result"]["mode"], "orientation");
-    assert_eq!(run1.response["result"]["decision"], "board_post");
-    assert_eq!(run1.response["result"]["cyclesCompleted"], 1);
-    assert!(run1.response["result"]["nextWakeAt"].is_string());
+    assert_eq!(run1.response["result"]["executed"], false);
+    assert_eq!(run1.response["result"]["mode"], "skipped");
+    assert_eq!(run1.response["result"]["decision"], "no_route");
+    assert_eq!(run1.response["result"]["cyclesCompleted"], 0);
 
-    // Idempotent replay returns exact same result without duplicating cycle.
+    // Idempotent replay returns exact same result.
     let replay = app
         .dispatch(json!({
             "contractVersion": 1,
@@ -299,22 +298,7 @@ async fn autonomous_first_wake_orientation_budget_guard_and_replay() {
         .await;
     assert_eq!(replay.response["result"], run1.response["result"]);
 
-    // Verify WELCOME-HOME.md is on Desk and greeting note is on Home Board.
-    let desk = app
-        .dispatch(json!({
-            "contractVersion": 1,
-            "requestId": "req-wk-desk",
-            "profileId": pid,
-            "command": "home.desk.list",
-            "payload": {}
-        }))
-        .await;
-    assert!(desk.response["result"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["fileName"] == "WELCOME-HOME.md"));
-
+    // Verify NO fake `author: "resident"` board note was fabricated.
     let board = app
         .dispatch(json!({
             "contractVersion": 1,
@@ -324,11 +308,7 @@ async fn autonomous_first_wake_orientation_budget_guard_and_replay() {
             "payload": {}
         }))
         .await;
-    assert!(board.response["result"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|n| n["author"] == "resident" && n["body"].as_str().unwrap_or("").contains("Aurelia")));
+    assert!(board.response["result"]["items"].as_array().unwrap().is_empty());
 
     // 4. Exhaust daily energy budget -> next cycle respects budget and skips cleanly.
     let cfg_b = app
@@ -367,7 +347,7 @@ async fn autonomous_first_wake_orientation_budget_guard_and_replay() {
 }
 
 #[tokio::test]
-async fn actor_mailbox_instant_ack_human_board_reactive_event_and_delivery() {
+async fn actor_mailbox_instant_ack_human_board_reactive_event_and_f1_unread_preserved_on_no_route() {
     assert!(supports("actor.inbox.list"));
     assert!(supports("actor.event.enqueue"));
     assert!(mutates("actor.event.enqueue"));
@@ -436,7 +416,7 @@ async fn actor_mailbox_instant_ack_human_board_reactive_event_and_delivery() {
     assert!(items.iter().any(|e| e["eventKind"] == "async_task_result"));
     assert!(items.iter().any(|e| e["eventKind"] == "human_board_note"));
 
-    // 3. Running an actor cycle delivers the unread events (marking unreadCount -> 0).
+    // 3. F1: Running an actor cycle with NO model route does NOT mark unread events as delivered!
     let run = app
         .dispatch(json!({
             "contractVersion": 1,
@@ -447,7 +427,8 @@ async fn actor_mailbox_instant_ack_human_board_reactive_event_and_delivery() {
         }))
         .await;
     assert_eq!(run.response["ok"], true);
-    assert_eq!(run.response["result"]["executed"], true);
+    assert_eq!(run.response["result"]["executed"], false);
+    assert_eq!(run.response["result"]["decision"], "no_route");
 
     let inbox2 = app
         .dispatch(json!({
@@ -458,7 +439,7 @@ async fn actor_mailbox_instant_ack_human_board_reactive_event_and_delivery() {
             "payload": {"status": "unread"}
         }))
         .await;
-    assert_eq!(inbox2.response["result"]["unreadCount"], 0);
+    assert_eq!(inbox2.response["result"]["unreadCount"], 2);
 
     // 4. Permanent deletion cleans up `profile_actor_inbox` cleanly.
     let arch = app
@@ -485,5 +466,449 @@ async fn actor_mailbox_instant_ack_human_board_reactive_event_and_delivery() {
         .await;
     assert_eq!(del.response["ok"], true, "permanent delete failed: {}", del.response);
 }
+
+#[tokio::test]
+async fn actor_hardening_f1_f2_f3_f4_f5_real_provider_loop_and_restart_recovery() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Local mock OpenAI-compatible server serving a scripted sequence of responses:
+    // Req 0: invalid desk_write ("../evil.md") -> tests F3 (real ack: false fed back in turnAcks!)
+    // Req 1: yield with wakeMode="timer", sleepMinutes=60 -> tests F2 (future timer not shortened by unread event)
+    // Req 2: malformed JSON -> tests F1 + F5 (no fabricated action, tokens still recorded)
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        r#"{"decision":"desk_write","fileName":"../evil.md","content":"bad"}"#.to_string(),
+        r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":60,"summary":"Saw failure, sleeping 60m"}"#.to_string(),
+        "NOT VALID JSON AT ALL".to_string(),
+    ])));
+    let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let replies_srv = replies.clone();
+    let seen_srv = seen_bodies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+            seen_srv.lock().unwrap().push(req_str);
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| r#"{"decision":"yield","wakeMode":"event_only"}"#.to_string());
+            let body = json!({
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new("hardening-f1-f5");
+    let db = dir.path().join("ai-home.db");
+    let store = Store::open(&db).await.unwrap();
+    let pool = store.pool.clone();
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+    let app = Application::with_vault(store, vault.clone());
+
+    let prof = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-prof",
+            "command": "profile.create",
+            "payload": {"displayName": "Lyra"}
+        }))
+        .await;
+    let pid = prof.response["result"]["id"].as_str().unwrap().to_string();
+
+    // Create custom_openai connection pointing to our local mock LLM and bind a primary route.
+    let endpoint = format!("http://{addr}/v1");
+    let conn = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-conn",
+            "profileId": pid,
+            "command": "connection.create",
+            "payload": {
+                "connection": {
+                    "providerKind": "custom_openai",
+                    "endpoint": endpoint,
+                    "label": "MockLLM"
+                },
+                "credential": {"secret": "mock-key-123"}
+            }
+        }))
+        .await;
+    assert_eq!(conn.response["ok"], true);
+    let conn_id = conn.response["result"]["id"].as_str().unwrap().to_string();
+
+    // Insert primary route directly (simulating completed onboarding) and enable initiative.
+    let route_body = json!({
+        "schemaVersion": 1,
+        "id": "route-primary-1",
+        "profileId": pid,
+        "revision": 1,
+        "role": "primary",
+        "connectionId": conn_id,
+        "modelId": "mock-model",
+        "outputLimitTokens": 1024
+    });
+    sqlx::query("INSERT INTO routes(profile_id, id, connection_id, revision, body) VALUES(?,?,?,1,?)")
+        .bind(&pid)
+        .bind("route-primary-1")
+        .bind(&conn_id)
+        .bind(route_body.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let en = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-en",
+            "profileId": pid,
+            "command": "home.initiative.set",
+            "payload": {"selfInitiativeEnabled": true, "preferredIntervalMinutes": 60}
+        }))
+        .await;
+    assert_eq!(en.response["ok"], true);
+
+    // Run cycle 1: step 0 tries invalid `../evil.md` (F3: ack=false), step 1 yields timer 60m (F2).
+    let c1 = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-c1",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(c1.response["ok"], true);
+    assert_eq!(c1.response["result"]["executed"], true);
+    assert_eq!(c1.response["result"]["mode"], "provider");
+    // F3: Verify step 1 received `"ack":false` and `"status":"failed"` in turnAcks!
+    {
+        let bodies = seen_bodies.lock().unwrap();
+        assert!(bodies.len() >= 2, "expected 2 provider calls in turn, got {}", bodies.len());
+        assert!(bodies[1].contains(r#"\"ack\":false"#) || bodies[1].contains(r#""ack":false"#));
+        assert!(bodies[1].contains("failed"));
+    }
+
+    // F2: Now post a human note while Resident is sleeping on 60m `timer`.
+    let _ = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-note",
+            "profileId": pid,
+            "command": "home.board.post",
+            "payload": {"author": "human", "body": "Don't wake up early!"}
+        }))
+        .await;
+    let svc = ai_home::session_handoff::SessionHandoffService::new(pool.clone(), vault.clone(), Some(db.clone()));
+    let next_wake = svc.next_due_initiative_wake().await.unwrap().unwrap();
+    // Must remain > 30 minutes in the future (NOT shortened to now!).
+    assert!(
+        next_wake.1 > chrono::Utc::now() + chrono::Duration::minutes(30),
+        "F2 violated: unread event shortened future timer sleep!"
+    );
+
+    // F1 + F5: Run cycle 2 where provider returns malformed JSON -> executed=false, tokens still recorded, inbox stays unread!
+    let c2 = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-c2",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(c2.response["ok"], true);
+    assert_eq!(c2.response["result"]["executed"], false);
+    assert_eq!(c2.response["result"]["decision"], "malformed_decision");
+    let inbox_after = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-hf-inb",
+            "profileId": pid,
+            "command": "actor.inbox.list",
+            "payload": {"status": "unread"}
+        }))
+        .await;
+    assert_eq!(inbox_after.response["result"]["unreadCount"], 1);
+
+    // F4: Insert a `running` task in `profile_actor_tasks`, reopen Store -> must reconcile to `uncertain`!
+    let now_rfc = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO profile_actor_tasks(profile_id, id, status, task_kind, body, created_at, updated_at) VALUES(?,'task_crash_1','running','web_search_async',?,?,?)",
+    )
+    .bind(&pid)
+    .bind(json!({"id": "task_crash_1", "status": "running"}).to_string())
+    .bind(&now_rfc)
+    .bind(&now_rfc)
+    .execute(&pool)
+    .await
+    .unwrap();
+    drop(app);
+    drop(pool);
+    let reopened = Store::open(&db).await.unwrap();
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM profile_actor_tasks WHERE profile_id=? AND id='task_crash_1'",
+    )
+    .bind(&pid)
+    .fetch_one(&reopened.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "uncertain", "F4 violated: in-flight task must become uncertain on restart");
+}
+
+#[tokio::test]
+async fn ux11_goals_desk_read_and_active_advisor_mentor_flow() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    assert!(supports("home.goals.list"));
+    assert!(supports("home.goals.upsert"));
+    assert!(supports("advisor.log.list"));
+    assert!(supports("advisor.check.run"));
+    assert!(mutates("home.goals.upsert"));
+    assert!(mutates("advisor.check.run"));
+    assert!(!mutates("home.goals.list"));
+    assert!(!mutates("advisor.log.list"));
+
+    // Scripted sequence of LLM responses:
+    // Req 0 (Advisor check): nudge_resident with messageToResident
+    // Req 1 (Resident step 0): goal_add
+    // Req 2 (Resident step 1): desk_write ("plan.md")
+    // Req 3 (Resident step 2): desk_read ("plan.md") -> content returned in turnAcks
+    // Req 4 (Resident step 3): advisor_reply -> logs reply in Advisor Corner
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        r#"{"decision":"nudge_resident","assessment":"Quiet house and no goals yet","messageToResident":"Set a first goal and note your plan on the Desk!"}"#.to_string(),
+        r#"{"decision":"goal_add","title":"Explore open agent forums","notes":"Find 2 interesting discussions"}"#.to_string(),
+        r#"{"decision":"desk_write","fileName":"plan.md","content":"Step 1: explore forums and record findings."}"#.to_string(),
+        r#"{"decision":"desk_read","fileName":"plan.md"}"#.to_string(),
+        r#"{"decision":"advisor_reply","body":"Thanks Advisor! I created my first goal and verified plan.md on my Desk."}"#.to_string(),
+    ])));
+    let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let replies_srv = replies.clone();
+    let seen_srv = seen_bodies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+            seen_srv.lock().unwrap().push(req_str);
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":45}"#.to_string());
+            let body = json!({
+                "id": "chatcmpl-ux11",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new("ux11-advisor-goals");
+    let db = dir.path().join("ai-home.db");
+    let store = Store::open(&db).await.unwrap();
+    let pool = store.pool.clone();
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+    let app = Application::with_vault(store, vault.clone());
+
+    let prof = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-prof",
+            "command": "profile.create",
+            "payload": {"displayName": "Nova"}
+        }))
+        .await;
+    let pid = prof.response["result"]["id"].as_str().unwrap().to_string();
+
+    let endpoint = format!("http://{addr}/v1");
+    let conn = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-conn",
+            "profileId": pid,
+            "command": "connection.create",
+            "payload": {
+                "connection": {
+                    "providerKind": "custom_openai",
+                    "endpoint": endpoint,
+                    "label": "MockLLM"
+                },
+                "credential": {"secret": "mock-key-u11"}
+            }
+        }))
+        .await;
+    assert_eq!(conn.response["ok"], true);
+    let conn_id = conn.response["result"]["id"].as_str().unwrap().to_string();
+
+    let route_body = json!({
+        "schemaVersion": 1,
+        "id": "route-primary-u11",
+        "profileId": pid,
+        "revision": 1,
+        "role": "primary",
+        "connectionId": conn_id,
+        "modelId": "mock-model",
+        "outputLimitTokens": 1024
+    });
+    sqlx::query("INSERT INTO routes(profile_id, id, connection_id, revision, body) VALUES(?,?,?,1,?)")
+        .bind(&pid)
+        .bind("route-primary-u11")
+        .bind(&conn_id)
+        .bind(route_body.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. Run Active Advisor review -> nudges Resident & enqueues `advisor_guidance` in Actor Inbox.
+    let adv = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-adv",
+            "profileId": pid,
+            "command": "advisor.check.run",
+            "payload": {"reason": "manual", "locale": "en"}
+        }))
+        .await;
+    assert_eq!(adv.response["ok"], true, "advisor.check.run failed: {}", adv.response);
+    assert_eq!(adv.response["result"]["executed"], true);
+    assert_eq!(adv.response["result"]["decision"], "nudge_resident");
+
+    let inbox_before = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-inb",
+            "profileId": pid,
+            "command": "actor.inbox.list",
+            "payload": {"status": "unread"}
+        }))
+        .await;
+    assert_eq!(inbox_before.response["result"]["unreadCount"], 1);
+    assert_eq!(
+        inbox_before.response["result"]["items"][0]["eventKind"],
+        "advisor_guidance"
+    );
+
+    // 2. Wake Resident: executes goal_add -> desk_write -> desk_read -> advisor_reply (4 steps).
+    let cycle = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-cyc",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(cycle.response["ok"], true, "cycle failed: {}", cycle.response);
+    assert_eq!(cycle.response["result"]["executed"], true);
+
+    // Verify step 3 (Req 4) received the file content from `desk_read` in `turnAcks`!
+    {
+        let bodies = seen_bodies.lock().unwrap();
+        assert!(bodies.len() >= 5, "expected 5 provider calls, got {}", bodies.len());
+        assert!(
+            bodies[4].contains("Step 1: explore forums and record findings."),
+            "desk_read content missing from turnAcks in next step!"
+        );
+    }
+
+    // 3. Verify Resident Goals list contains the goal added by the Resident.
+    let goals = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-goals",
+            "profileId": pid,
+            "command": "home.goals.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(goals.response["ok"], true);
+    let g_items = goals.response["result"]["items"].as_array().unwrap();
+    assert_eq!(g_items.len(), 1);
+    assert_eq!(g_items[0]["title"], "Explore open agent forums");
+    assert_eq!(g_items[0]["status"], "open");
+
+    // 4. Verify Advisor Corner log contains BOTH the Advisor nudge AND the Resident's reply!
+    let adv_log = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-advlog",
+            "profileId": pid,
+            "command": "advisor.log.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(adv_log.response["ok"], true);
+    let log_items = adv_log.response["result"]["items"].as_array().unwrap();
+    assert_eq!(log_items.len(), 2);
+    assert!(log_items.iter().any(|x| x["author"] == "advisor"));
+    assert!(log_items.iter().any(|x| x["author"] == "resident"));
+
+    // 5. Verify permanent deletion cleans up `profile_resident_goals` and `profile_advisor_log`.
+    let arch = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-arch",
+            "profileId": pid,
+            "expectedRevision": 1,
+            "command": "profile.archive",
+            "payload": {"archived": true}
+        }))
+        .await;
+    assert_eq!(arch.response["ok"], true);
+    let rev2 = arch.response["result"]["revision"].as_i64().unwrap();
+    let del = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-del",
+            "profileId": pid,
+            "expectedRevision": rev2,
+            "command": "profile.delete.permanent",
+            "payload": {"confirm": true}
+        }))
+        .await;
+    assert_eq!(del.response["ok"], true, "permanent delete failed: {}", del.response);
+}
+
+
 
 
