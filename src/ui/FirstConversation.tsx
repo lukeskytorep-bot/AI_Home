@@ -272,6 +272,10 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
       setError('onboarding.advisorMustDiffer');
       return;
     }
+    if (!advisorSameProvider && advisorProvider === 'custom_openai' && !validateCustomEndpoint(advisorEndpoint)) {
+      setError('onboarding.endpointError');
+      return;
+    }
     if (!advisorSameProvider && !advisorApiKey.trim()) {
       setError('onboarding.keyRequired');
       return;

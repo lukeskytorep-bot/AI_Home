@@ -1011,6 +1011,9 @@
     "autonomy.advisorRouteHint": "Doradca zawsze korzysta z własnego osobnego modelu i nigdy nie przełącza się na model Mieszkańca (Primary).",
     "autonomy.advisorRouteNone": "Nie przypisano jeszcze osobnego modelu Doradcy.",
     "autonomy.advisorRouteSave": "Zapisz model Doradcy",
-    "autonomy.advisorRouteSaved": "Model Doradcy został zapisany."
+    "autonomy.advisorRouteSaved": "Model Doradcy został zapisany.",
+    "timeline.tabTitle": "Oś Domu",
+    "timeline.hint": "Wspólny chronologiczny wątek: wiadomości domownika, odpowiedzi Mieszkańca oraz pytania i rady Doradcy (bez technicznych wpisów QA i prywatnych refleksji).",
+    "timeline.empty": "Na wspólnej osi domu nie ma jeszcze żadnych wpisów."
   }
 }

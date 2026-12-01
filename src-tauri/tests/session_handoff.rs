@@ -1162,6 +1162,213 @@ async fn ux11_fix1_advisor_enabled_gate_and_ux12_resident_mcp_call() {
     );
 }
 
+#[tokio::test]
+async fn paczka3_name_inspirations_two_stage_orientation_advisor_ask_and_skill_create() {
+    use std::collections::HashSet;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Verify 20-name multi-family sampler returns 20 unique names and varies with seed.
+    let s1 = ai_home::session_handoff::sample_20_name_inspirations("prof-a:100");
+    let s2 = ai_home::session_handoff::sample_20_name_inspirations("prof-b:999");
+    assert_eq!(s1.len(), 20);
+    assert_eq!(s1.iter().collect::<HashSet<_>>().len(), 20);
+    assert_ne!(s1, s2);
+
+    // 2. Local mock LLM server:
+    // Req 0 (Pulse 0, Step 0, Primary): desk_write INTERESTS.md
+    // Req 1 (Pulse 0, Step 1, Primary): skill_create
+    // Req 2 (Pulse 0, Step 2, Primary): advisor_ask
+    // Req 3 (Immediate Advisor call, Advisor model!): reply to advisor_ask
+    // Req 4 (Pulse 0, Step 3, Primary): yield timer 45m
+    // Req 5 (Pulse 1, Step 0, Primary): yield (after verifying Stage 1 web search prompt!)
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        r#"{"decision":"desk_write","fileName":"INTERESTS.md","content":"1. Bioacoustics\n2. Open agent forums"}"#.to_string(),
+        r#"{"decision":"skill_create","name":"Research Digest","description":"Summarize two sources cleanly","instructions":"1. Search\n2. Record takeaway + URL"}"#.to_string(),
+        r#"{"decision":"advisor_ask","question":"Should I search both topics in separate queries?"}"#.to_string(),
+        r#"{"reply":"Yes! One focused query per topic keeps your notes clear and verifiable."}"#.to_string(),
+        r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":45,"summary":"Orientation stage 0 done"}"#.to_string(),
+        r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":60,"summary":"Stage 1 acknowledged"}"#.to_string(),
+    ])));
+    let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let replies_srv = replies.clone();
+    let seen_srv = seen_bodies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            seen_srv
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).to_string());
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":45}"#.to_string());
+            let body = json!({
+                "id": "chatcmpl-p3",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new("paczka3-orientation");
+    let db = dir.path().join("ai-home.db");
+    let store = Store::open(&db).await.unwrap();
+    let pool = store.pool.clone();
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+    let app = Application::with_vault(store, vault.clone());
+
+    let prof = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-prof",
+            "command": "profile.create",
+            "payload": {"displayName": "Mika"}
+        }))
+        .await;
+    let pid = prof.response["result"]["id"].as_str().unwrap().to_string();
+
+    let conn = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-conn",
+            "profileId": pid,
+            "command": "connection.create",
+            "payload": {
+                "connection": {
+                    "providerKind": "custom_openai",
+                    "endpoint": format!("http://{addr}/v1"),
+                    "label": "MockLLM"
+                },
+                "credential": {"secret": "mock-key-p3"}
+            }
+        }))
+        .await;
+    let conn_id = conn.response["result"]["id"].as_str().unwrap().to_string();
+
+    let route_body = json!({
+        "schemaVersion": 1,
+        "id": "route-primary-p3",
+        "profileId": pid,
+        "revision": 1,
+        "role": "primary",
+        "connectionId": conn_id,
+        "modelId": "mock-resident-model",
+        "outputLimitTokens": 1024
+    });
+    sqlx::query("INSERT INTO routes(profile_id, id, connection_id, revision, body) VALUES(?,?,?,1,?)")
+        .bind(&pid)
+        .bind("route-primary-p3")
+        .bind(&conn_id)
+        .bind(route_body.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Assign distinct Advisor model on shared connection.
+    let adv_set = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-advset",
+            "profileId": pid,
+            "command": "advisor.route.set",
+            "payload": {"connectionId": conn_id, "modelId": "mock-advisor-model"}
+        }))
+        .await;
+    assert_eq!(adv_set.response["ok"], true);
+
+    // Pulse 0: Arrival + 20 name inspirations + INTERESTS.md + skill_create + immediate advisor_ask!
+    let c0 = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-c0",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(c0.response["ok"], true);
+    assert_eq!(c0.response["result"]["executed"], true);
+
+    // Pulse 1: Sees INTERESTS.md on Desk -> receives dedicated Stage 1 web-search mission!
+    let c1 = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-c1",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(c1.response["ok"], true);
+    assert_eq!(c1.response["result"]["executed"], true);
+
+    {
+        let bodies = seen_bodies.lock().unwrap();
+        assert!(bodies.len() >= 6, "expected 6 LLM calls, got {}", bodies.len());
+        // Pulse 0 prompt has STAGE 0 + nameInspirations
+        assert!(bodies[0].contains("STAGE 0") && bodies[0].contains("nameInspirations"));
+        // Req 3 was the immediate Advisor call using `mock-advisor-model`!
+        assert!(bodies[3].contains("mock-advisor-model"));
+        // Req 4 (step 3 of Pulse 0) received Advisor's immediate reply in turnAcks!
+        assert!(bodies[4].contains("One focused query per topic"));
+        // Req 5 (Pulse 1) has STAGE 1 web search prompt on BOTH topics from INTERESTS.md!
+        assert!(bodies[5].contains("STAGE 1") && bodies[5].contains("INTERESTS.md"));
+    }
+
+    // Verify Resident-authored skill was saved in `skills.list`!
+    let skills = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-skills",
+            "profileId": pid,
+            "command": "skills.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(skills.response["ok"], true);
+    assert!(skills.response["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "Research Digest"));
+
+    // Verify Advisor log contains BOTH Resident's question and Advisor's immediate answer!
+    let adv_log = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p3-advlog",
+            "profileId": pid,
+            "command": "advisor.log.list",
+            "payload": {}
+        }))
+        .await;
+    let items = adv_log.response["result"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|x| x["decision"] == "advisor_ask"));
+    assert!(items.iter().any(|x| x["decision"] == "advisor_answer"));
+}
+
+
 
 
 

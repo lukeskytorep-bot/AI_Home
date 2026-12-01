@@ -358,7 +358,7 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
           <label>{text('config.provider')}
             <select value={advisorConnId} onChange={e => { setAdvisorConnId(e.target.value); setAdvisorRouteSaved(false); }}>
               <option value="">{text('config.choose')}</option>
-              {connections.map(c => <option key={c.id} value={c.id}>{c.label} ({c.providerKind})</option>)}
+              {connections.map(c => <option key={c.id} value={c.id}>{c.label} ({c.providerKind} · {c.status})</option>)}
             </select>
           </label>
           <label>{text('onboarding.advisorModelLabel')}

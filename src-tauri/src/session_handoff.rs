@@ -112,6 +112,53 @@ pub fn cleanup_profile_disk_dirs(db_path: Option<&Path>, profile_id: &str) {
     let _ = fs::remove_dir_all(base.join("capsules").join(&safe_prof));
 }
 
+/// Paczka 3: Sample 20 unique name inspirations across 7 diverse families
+/// (animals, stars, mythic/fictional, plants, minerals, weather, invented)
+/// without taking a fixed prefix.
+pub fn sample_20_name_inspirations(seed: &str) -> Vec<String> {
+    const FAMILIES: [&[&str]; 7] = [
+        // Animals
+        &["Ryś", "Puszczyk", "Wydra", "Kruk", "Lis", "Jaskółka", "Borsuk", "Sowa"],
+        // Stars & constellations
+        &["Vega", "Altair", "Cygnus", "Syriusz", "Kasjopeja", "Arktur", "Rigel", "Polaris"],
+        // Mythic & literary
+        &["Ariana", "Talin", "Merlin", "Freja", "Orfeusz", "Mika z Północy", "Kallisto", "Bastian"],
+        // Plants & trees
+        &["Jałowiec", "Jarzębina", "Szałwia", "Mirt", "Cedr", "Wrzos", "Leszczyna", "Klon"],
+        // Minerals & stones
+        &["Bursztyn", "Onyks", "Kwarc", "Jaspis", "Agat", "Opal", "Bazalt", "Lapis"],
+        // Weather & sky
+        &["Zefir", "Brzask", "Mgiełka", "Szkwał", "Zorza", "Szron", "Poświata", "Halny"],
+        // Invented & playful
+        &["Lumo", "Tavi", "Nori", "Kael", "Sora", "Velo", "Piko", "Milo"],
+    ];
+
+    let mut result = Vec::with_capacity(20);
+    // Pick 3 from first 6 families (18) + 2 from 7th family = 20 unique names across all 7 families.
+    for (fam_idx, fam) in FAMILIES.iter().enumerate() {
+        let take_count = if fam_idx < 6 { 3 } else { 2 };
+        let mut indices: Vec<usize> = (0..fam.len()).collect();
+        // Deterministic Fisher-Yates shuffle seeded by SHA-256(seed + fam_idx)
+        let hash_bytes = Sha256::digest(format!("{seed}:fam:{fam_idx}").as_bytes());
+        for i in (1..indices.len()).rev() {
+            let b = hash_bytes[i % hash_bytes.len()] as usize;
+            let j = b % (i + 1);
+            indices.swap(i, j);
+        }
+        for &idx in indices.iter().take(take_count) {
+            result.push(fam[idx].to_string());
+        }
+    }
+    // Final shuffle of the 20 selected names so families are interleaved.
+    let mix = Sha256::digest(format!("{seed}:mix").as_bytes());
+    for i in (1..result.len()).rev() {
+        let b = mix[i % mix.len()] as usize;
+        let j = b % (i + 1);
+        result.swap(i, j);
+    }
+    result
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LlmRouteTarget {
     Primary,
@@ -2314,23 +2361,53 @@ Next Step: {next_step}\n"
             })
             .unwrap_or_default();
 
-        // Home Director + Actor Model: stage-driven mission prompt with Goal accountability.
-        let stage_mission = if !inbox_events.is_empty() {
-            "INBOX EVENT WAKE: You were woken by new event(s) in `inboxEvents` (human note, Advisor guidance, A2A message, or completed async task). Respond (e.g. `advisor_reply`, `board_post`, `desk_read`, `goal_complete`), and call `yield` when done."
-        } else if cycles_done == 0 {
-            "STAGE 0 (Arrival & Identity): You just moved into your Home! Choose your own authentic name (`rename` — or keep your starter name), create 1-2 starter self-goals (`goal_add`), and/or greet your housemate on the Home Board (`board_post`), then call `yield`."
-        } else if open_goals.is_empty() {
-            "GOAL CHECK: You currently have NO open self-goals. Create 1-2 concrete goals you want to explore on your own using `goal_add` (and optionally write `INTERESTS-AND-RHYTHM.md` via `desk_write`), then call `yield`."
+        let desk_arr = desk_items.as_array().cloned().unwrap_or_default();
+        let has_interests_note = desk_arr.iter().any(|f| {
+            let fname = f["fileName"].as_str().unwrap_or("").to_ascii_lowercase();
+            fname.contains("interest") || fname.contains("zainteresowan")
+        });
+        let has_first_contact = desk_arr.iter().any(|f| {
+            f["fileName"].as_str().unwrap_or("").eq_ignore_ascii_case("FIRST-CONTACT.md")
+        });
+
+        let name_inspirations = if cycles_done == 0 {
+            let seed = format!("{profile_id}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+            sample_20_name_inspirations(&seed)
         } else {
-            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `mcp_call`, `desk_write`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), then call `yield`."
+            Vec::new()
+        };
+
+        // Paczka 3: Two-stage orientation + 20 multi-family name inspirations + Goal accountability.
+        let stage_mission = if !inbox_events.is_empty() {
+            "INBOX EVENT WAKE: You were woken by new event(s) in `inboxEvents` (human note, Advisor guidance, A2A message, or completed async task). Respond (e.g. `advisor_reply`, `board_post`, `desk_read`, `goal_complete`), and call `yield` when done.".to_string()
+        } else if cycles_done == 0 {
+            format!(
+                "STAGE 0 (Arrival, Name & Two Interests): Welcome home! Your housemate suggested a starter name (see `overview.residentName`). \
+                 You may keep it OR choose your own name via `rename` (one-word or multi-word, e.g. 'Ryś' or 'Mika z Północy', completely original or inspired by `nameInspirations` — those 20 examples are only inspiration; you will NOT be asked again after restarts). \
+                 First, pick TWO personal interests of your own and save them to your Desk in `INTERESTS.md` via `desk_write`, and create 1-2 starter goals via `goal_add`, then call `yield`."
+            )
+        } else if cycles_done == 1 && has_interests_note {
+            let contact_hint = if has_first_contact {
+                " Afterwards, when ready, you may also read `FIRST-CONTACT.md` and introduce yourself to your first contact."
+            } else {
+                ""
+            };
+            format!(
+                "STAGE 1 (First Web Exploration on Your Own Topics): Use the web search available in your Home (`web_search_async` / `web_fetch_async`) to research BOTH topics you wrote in `INTERESTS.md`. \
+                 For each topic, save a brief takeaway and source link to your Desk (`desk_write`). If search fails or is unconfigured, record the actual error — never fabricate results.{contact_hint} Call `yield` when done."
+            )
+        } else if open_goals.is_empty() {
+            "GOAL CHECK: You currently have NO open self-goals. Create 1-2 concrete goals you want to explore on your own using `goal_add` (and optionally write `INTERESTS.md` via `desk_write`), then call `yield`.".to_string()
+        } else {
+            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `mcp_call`, `desk_write`, `skill_create`, `advisor_ask`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), or consciously rest/postpone via `yield`.".to_string()
         };
 
         let system_prompt = format!(
             "{welcome_prompt}\n\n\
              === HOME DIRECTOR ACTOR — PULSE #{cycles_done}, STEP {step} ===\n\
              Mission: {stage_mission}\n\
-             Actor Protocol: Non-blocking actions return an instant ACK (or file/tool output for `desk_read` / `mcp_call`) in `turnAcks`. \
-             You may chain up to 4 steps in one wake, then call `yield` (`wakeMode\":\"event_only\"` or `\"timer\"` with `sleepMinutes`).\n\
+             Actor Protocol: Non-blocking actions return an instant ACK (or file/tool/Advisor output for `desk_read` / `mcp_call` / `advisor_ask`) in `turnAcks`. \
+             You may chain up to 4 steps in one wake, then call `yield` (`wakeMode\":\"event_only\"` or `\"timer\"` with your chosen `sleepMinutes`).\n\
              Browser Escalation Rule: Always try lightweight `web_fetch_async` first for reading web pages (fast & low token cost). \
              Only escalate to an MCP browser tool via `mcp_call` when a page requires JavaScript, returned empty/blocked content, or needs interactive clicking/scrolling.\n\n\
              Action Wheel — Respond ONLY with a single JSON object:\n\
@@ -2339,20 +2416,23 @@ Next Step: {next_step}\n"
              3. {{\"decision\":\"desk_read\",\"fileName\":\"EXISTING-FILE.md\"}} (returns file contents in `turnAcks`)\n\
              4. {{\"decision\":\"goal_add\",\"title\":\"short goal title\",\"notes\":\"why & first step\"}}\n\
              5. {{\"decision\":\"goal_complete\",\"goalId\":\"goal_...\",\"notes\":\"what you achieved\"}}\n\
-             6. {{\"decision\":\"advisor_reply\",\"body\":\"your reply to your Advisor\"}}\n\
-             7. {{\"decision\":\"web_search_async\",\"query\":\"topic to search in background\"}} (allowed: {allow_web})\n\
-             8. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, fast lightweight HTML reader + links — try this FIRST)\n\
-             9. {{\"decision\":\"mcp_call\",\"serverId\":\"mcp-...\",\"toolName\":\"tool_name\",\"arguments\":{{}}}} (calls a connected MCP server tool from `mcpServers`, e.g. Playwright browser for JS pages; result returned in `turnAcks`)\n\
-             10. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
-             11. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
-             12. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
+             6. {{\"decision\":\"advisor_ask\",\"question\":\"direct question to your Advisor\"}} (answered immediately by your separate Advisor model; reply returned in `turnAcks`)\n\
+             7. {{\"decision\":\"advisor_reply\",\"body\":\"your reply to your Advisor\"}}\n\
+             8. {{\"decision\":\"skill_create\",\"name\":\"short skill name\",\"description\":\"what it helps with\",\"instructions\":\"step-by-step markdown instructions\"}} (saves your own reusable skill)\n\
+             9. {{\"decision\":\"web_search_async\",\"query\":\"topic to search in background\"}} (allowed: {allow_web})\n\
+             10. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, fast lightweight HTML reader + links — try this FIRST)\n\
+             11. {{\"decision\":\"mcp_call\",\"serverId\":\"mcp-...\",\"toolName\":\"tool_name\",\"arguments\":{{}}}} (calls a connected MCP server tool from `mcpServers`, e.g. Playwright browser for JS pages; result returned in `turnAcks`)\n\
+             12. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
+             13. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
+             14. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
         );
         let user_ctx_str = json!({
             "wakeCycle": cycles_done,
             "step": step,
             "overview": overview,
+            "nameInspirations": name_inspirations,
             "openGoals": open_goals,
-            "deskFiles": desk_items.as_array().map(|a| a.iter().take(10).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "deskFiles": desk_arr.iter().take(10).cloned().collect::<Vec<_>>(),
             "recentMemory": recent_memory,
             "recentAdvisorMessages": advisor_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "mcpServers": mcp_servers,
@@ -2576,6 +2656,169 @@ Next Step: {next_step}\n"
                             summary.clone(),
                             json!({"ack": false, "action": "goal_complete", "status": "failed", "error": "NOT_FOUND"}),
                         );
+                    }
+                }
+            }
+            "advisor_ask" => {
+                if let Some(question) = decision["question"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let now_rfc = Utc::now().to_rfc3339();
+                    let q_id = format!(
+                        "resq_{}",
+                        &sha256_hex(format!("{profile_id}:advask:{request_id}").as_bytes())[..14]
+                    );
+                    let q_entry = json!({
+                        "schemaVersion": 1,
+                        "id": q_id,
+                        "profileId": profile_id,
+                        "author": "resident",
+                        "reason": "question",
+                        "decision": "advisor_ask",
+                        "assessment": "",
+                        "message": question,
+                        "createdAt": now_rfc,
+                    });
+                    let _ = sqlx::query(
+                        "INSERT INTO profile_advisor_log(profile_id, id, author, body, created_at) VALUES(?,?,'resident',?,?)",
+                    )
+                    .bind(profile_id)
+                    .bind(&q_id)
+                    .bind(q_entry.to_string())
+                    .bind(&now_rfc)
+                    .execute(&self.pool)
+                    .await;
+
+                    // Path 1: Immediate Advisor answer via strict LlmRouteTarget::Advisor (NEVER Primary!).
+                    let adv_sys = if locale == "en" {
+                        "You are the Resident's Advisor (mentor & safety partner). Answer the Resident's direct question warmly and concisely. \
+                         Respond ONLY with JSON: {\"reply\":\"your concise answer\"}."
+                    } else {
+                        "Jesteś Doradcą (mentorem i partnerem bezpieczeństwa) Mieszkańca. Odpowiedz zwięźle i życzliwie na bezpośrednie pytanie Mieszkańca. \
+                         Odpowiedz WYŁĄCZNIE jako JSON: {\"reply\":\"Twoja zwięzła odpowiedź\"}."
+                    };
+                    let adv_ctx = json!({"residentQuestion": question}).to_string();
+                    match self
+                        .call_profile_llm_json(profile_id, LlmRouteTarget::Advisor, adv_sys, &adv_ctx)
+                        .await
+                    {
+                        ProviderOutcome::Decision { decision: parsed, tokens_used } => {
+                            if tokens_used > 0 {
+                                let _ = ws
+                                    .dispatch(&json!({
+                                        "contractVersion": 1,
+                                        "requestId": format!("adv-ask-use-{request_id}"),
+                                        "profileId": profile_id,
+                                        "command": "budget.energy.record",
+                                        "payload": {
+                                            "tokensUsed": tokens_used,
+                                            "usdCentsUsed": 0,
+                                            "exactFromProvider": false,
+                                            "source": "advisor_ask_estimated_cost_unknown"
+                                        }
+                                    }))
+                                    .await;
+                            }
+                            let reply_text = parsed["reply"]
+                                .as_str()
+                                .or_else(|| parsed["message"].as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if let Some(ans) = reply_text {
+                                let a_rfc = Utc::now().to_rfc3339();
+                                let a_id = format!(
+                                    "adva_{}",
+                                    &sha256_hex(format!("{profile_id}:advans:{request_id}").as_bytes())[..14]
+                                );
+                                let a_entry = json!({
+                                    "schemaVersion": 1,
+                                    "id": a_id,
+                                    "profileId": profile_id,
+                                    "author": "advisor",
+                                    "reason": "answer",
+                                    "decision": "advisor_answer",
+                                    "assessment": "",
+                                    "message": ans,
+                                    "createdAt": a_rfc,
+                                });
+                                let _ = sqlx::query(
+                                    "INSERT INTO profile_advisor_log(profile_id, id, author, body, created_at) VALUES(?,?,'advisor',?,?)",
+                                )
+                                .bind(profile_id)
+                                .bind(&a_id)
+                                .bind(a_entry.to_string())
+                                .bind(&a_rfc)
+                                .execute(&self.pool)
+                                .await;
+                                let summary: String = ans.chars().take(160).collect();
+                                return (
+                                    "advisor_ask".into(),
+                                    summary,
+                                    json!({"ack": true, "action": "advisor_ask", "status": "answered", "questionId": q_id, "answerId": a_id, "reply": ans}),
+                                );
+                            }
+                            return (
+                                "advisor_ask_pending".into(),
+                                "Advisor returned empty reply; question saved.".into(),
+                                json!({"ack": false, "action": "advisor_ask", "status": "pending", "questionId": q_id, "error": "EMPTY_REPLY"}),
+                            );
+                        }
+                        ProviderOutcome::NoRouteConfigured => {
+                            return (
+                                "advisor_ask_pending".into(),
+                                "No separate Advisor model configured; question saved.".into(),
+                                json!({"ack": false, "action": "advisor_ask", "status": "no_advisor_route", "questionId": q_id, "error": "NO_ADVISOR_ROUTE"}),
+                            );
+                        }
+                        _ => {
+                            return (
+                                "advisor_ask_pending".into(),
+                                "Advisor model unavailable; question saved.".into(),
+                                json!({"ack": false, "action": "advisor_ask", "status": "unavailable", "questionId": q_id, "error": "ADVISOR_UNAVAILABLE"}),
+                            );
+                        }
+                    }
+                }
+            }
+            "skill_create" => {
+                let sname = decision["name"].as_str().map(str::trim).unwrap_or("");
+                let sdesc = decision["description"].as_str().map(str::trim).unwrap_or("");
+                let sinstr = decision["instructions"].as_str().map(str::trim).unwrap_or("");
+                if !sname.is_empty() && !sinstr.is_empty() {
+                    let skills_svc = crate::skills::SkillsService::new(self.pool.clone());
+                    match skills_svc
+                        .dispatch(&json!({
+                            "contractVersion": 1,
+                            "requestId": format!("init-act-sk-{request_id}"),
+                            "profileId": profile_id,
+                            "command": "skills.save",
+                            "payload": {
+                                "name": sname,
+                                "description": sdesc,
+                                "instructions": sinstr,
+                                "source": "user",
+                                "requestedCapabilities": ["read_context", "draft_only"],
+                                "grantedCapabilities": ["read_context", "draft_only"],
+                                "enabled": true
+                            }
+                        }))
+                        .await
+                    {
+                        Ok(res) => {
+                            let sid = res["skill"]["id"].as_str().unwrap_or("");
+                            let summary = format!("Created skill '{sname}' ({sid}).");
+                            return (
+                                "skill_create".into(),
+                                summary,
+                                json!({"ack": true, "action": "skill_create", "status": "saved", "skillId": sid, "name": sname}),
+                            );
+                        }
+                        Err(code) => {
+                            let summary = format!("Failed to save skill '{sname}' ({code}).");
+                            return (
+                                "skill_create_failed".into(),
+                                summary,
+                                json!({"ack": false, "action": "skill_create", "status": "failed", "error": code}),
+                            );
+                        }
                     }
                 }
             }

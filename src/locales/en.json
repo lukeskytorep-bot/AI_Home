@@ -1011,6 +1011,9 @@
     "autonomy.advisorRouteHint": "The Advisor always uses its own separate model and never falls back to the Resident's Primary model.",
     "autonomy.advisorRouteNone": "No separate Advisor model assigned yet.",
     "autonomy.advisorRouteSave": "Save Advisor model",
-    "autonomy.advisorRouteSaved": "Advisor model saved."
+    "autonomy.advisorRouteSaved": "Advisor model saved.",
+    "timeline.tabTitle": "Home Timeline",
+    "timeline.hint": "Unified chronological stream of housemate notes, Resident replies, and Advisor exchanges (no technical QA or private reflections).",
+    "timeline.empty": "No home activity on the timeline yet."
   }
 }

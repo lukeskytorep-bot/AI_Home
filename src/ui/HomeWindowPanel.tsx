@@ -90,7 +90,7 @@ interface AdvisorLogItem {
   createdAt: string;
 }
 
-type HomeTab = 'board' | 'goals' | 'advisor' | 'desk' | 'bookmarks' | 'continuity';
+type HomeTab = 'timeline' | 'board' | 'goals' | 'advisor' | 'desk' | 'bookmarks' | 'continuity';
 
 export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
   client: Client;
@@ -100,7 +100,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   onRenamed?: () => void;
 }) {
   const text = (key: string) => t(locale, key);
-  const [tab, setTab] = useState<HomeTab>('board');
+  const [tab, setTab] = useState<HomeTab>('timeline');
   const [overview, setOverview] = useState<HomeOverview | null>(null);
   const [energy, setEnergy] = useState<EnergySummary | null>(null);
   const [welcomePrompt, setWelcomePrompt] = useState('');
@@ -542,6 +542,9 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       {notice && <div role="status" className="saved">{notice}</div>}
 
       <div className="settings-tabs" role="tablist" aria-label={text('homelife.title')} style={{marginTop: '0.75rem'}}>
+        <button type="button" role="tab" aria-selected={tab === 'timeline'} className={'settings-tab' + (tab === 'timeline' ? ' active' : '')} onClick={() => setTab('timeline')}>
+          {text('timeline.tabTitle')} ({board.length + advisorLog.length})
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'board'} className={'settings-tab' + (tab === 'board' ? ' active' : '')} onClick={() => setTab('board')}>
           {text('homelife.tab.board')} ({board.length})
         </button>
@@ -561,6 +564,54 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
           {text('handoff.tabTitle')} ({handoffs.length})
         </button>
       </div>
+
+      {tab === 'timeline' && (() => {
+        const unified = [
+          ...board.map(n => ({
+            id: 'b-' + n.id,
+            createdAt: n.createdAt,
+            authorLabel: n.author === 'human' ? (overview?.humanName || text('homelife.authorHuman')) : (overview?.residentName || text('homelife.authorResident')),
+            tag: text('homelife.tab.board'),
+            body: n.body,
+          })),
+          ...advisorLog.map(e => ({
+            id: 'a-' + e.id,
+            createdAt: e.createdAt,
+            authorLabel: e.author === 'advisor' ? text('advisorCorner.authorAdvisor') : (overview?.residentName || text('advisorCorner.authorResident')),
+            tag: e.decision,
+            body: [e.assessment, e.message].filter(Boolean).join(' — '),
+          })),
+        ].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+        return (
+          <div className="panel-card" style={{marginTop: '0.5rem'}}>
+            <p className="muted">{text('timeline.hint')}</p>
+            <form onSubmit={e => void postNote(e)} className="fields" style={{marginTop: '0.5rem'}}>
+              <label>
+                {text('homelife.boardLabel')}
+                <textarea rows={2} value={noteBody} maxLength={4000} placeholder={text('homelife.boardPlaceholder')} onChange={e => setNoteBody(e.target.value)} />
+              </label>
+              <div>
+                <button type="submit" className="primary" disabled={busy || !noteBody.trim()}>
+                  {text('homelife.boardPost')}
+                </button>
+              </div>
+            </form>
+            {unified.length === 0 ? (
+              <p className="muted" style={{marginTop: '0.75rem'}}>{text('timeline.empty')}</p>
+            ) : (
+              <ul className="compact-list" style={{marginTop: '0.75rem'}}>
+                {unified.map(item => (
+                  <li key={item.id}>
+                    <strong>{item.authorLabel}</strong>{' '}
+                    <span className="muted">[{item.tag}{item.createdAt ? ` · ${item.createdAt.slice(0, 16).replace('T', ' ')}` : ''}]</span>: {item.body}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })()}
 
       {tab === 'board' && (
         <div className="panel-card" style={{marginTop: '0.5rem'}}>
