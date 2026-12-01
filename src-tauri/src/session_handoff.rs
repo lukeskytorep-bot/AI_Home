@@ -890,20 +890,23 @@ Next Step: {next_step}\n"
         Ok(earliest)
     }
 
-    /// UX-11: Returns the earliest due daily morning Advisor check (default 08:00 UTC) across
-    /// active opt-in profiles whose Advisor is enabled and has not yet checked in today.
+    /// UX-11/Fix 1: Returns the earliest due daily morning Advisor check (default 08:00 local time)
+    /// across active opt-in profiles whose Advisor is enabled and has not yet checked in today.
     pub async fn next_due_advisor_check(&self) -> Result<Option<(String, DateTime<Utc>)>, String> {
-        let now = Utc::now();
-        let today = now.format("%Y-%m-%d").to_string();
+        use chrono::TimeZone;
+        let now_local = chrono::Local::now();
+        let today = now_local.format("%Y-%m-%d").to_string();
         let rows = sqlx::query(
             "SELECT i.profile_id, i.body \
              FROM profile_home_initiative i \
              JOIN profiles p ON p.id = i.profile_id \
              LEFT JOIN profile_deletion_jobs d ON d.profile_id = i.profile_id \
              LEFT JOIN experimental_instances ei ON ei.profile_id = i.profile_id \
+             LEFT JOIN profile_energy_budgets eb ON eb.profile_id = i.profile_id \
              WHERE d.profile_id IS NULL \
                AND json_extract(p.body, '$.status') != 'archived' \
                AND json_extract(i.body, '$.selfInitiativeEnabled') = 1 \
+               AND (eb.profile_id IS NULL OR json_extract(eb.body, '$.advisorEnabled') != 0) \
                AND (ei.profile_id IS NULL OR json_extract(ei.body, '$.status') NOT IN ('inactive', 'recovery_required'))",
         )
         .fetch_all(&self.pool)
@@ -925,14 +928,17 @@ Next Step: {next_step}\n"
                 .unwrap_or(8)
                 .min(23) as u32;
             let base_date = if last_date == today {
-                now.date_naive() + chrono::Days::new(1)
+                now_local.date_naive() + chrono::Days::new(1)
             } else {
-                now.date_naive()
+                now_local.date_naive()
             };
             let Some(naive_dt) = base_date.and_hms_opt(morning_hour, 0, 0) else {
                 continue;
             };
-            let due_at = DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc);
+            let due_at = match chrono::Local.from_local_datetime(&naive_dt).earliest() {
+                Some(local_dt) => local_dt.with_timezone(&Utc),
+                None => DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc),
+            };
             match &earliest {
                 Some((_, best)) if due_at >= *best => {}
                 _ => earliest = Some((pid, due_at)),
@@ -1204,7 +1210,7 @@ Next Step: {next_step}\n"
             .call_profile_llm_json(profile_id, system_prompt, &digest)
             .await;
 
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let _ = sqlx::query(
             "UPDATE profile_home_initiative SET body=json_set(body,'$.lastAdvisorCheckDate',?) WHERE profile_id=?",
         )
@@ -1727,6 +1733,34 @@ Next Step: {next_step}\n"
             .list_advisor_log(profile_id)
             .await
             .unwrap_or_else(|_| json!({"items": []}));
+        let mcp_svc = crate::mcp_client::McpService::new(self.pool.clone(), self.vault.clone());
+        let mcp_servers_raw = mcp_svc
+            .dispatch(&json!({
+                "contractVersion": 1,
+                "requestId": format!("init-mcp-{request_id}"),
+                "profileId": profile_id,
+                "command": "mcp.server.list",
+                "payload": {},
+            }))
+            .await
+            .unwrap_or_else(|_| json!({"items": []}));
+        let mcp_servers: Vec<Value> = mcp_servers_raw["items"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter(|s| s["enabled"].as_bool().unwrap_or(true))
+                    .map(|s| {
+                        json!({
+                            "serverId": s["id"],
+                            "name": s["name"],
+                            "allowMutating": s["allowMutating"],
+                            "allowedTools": s["allowedTools"],
+                            "discoveredTools": s["discoveredTools"],
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // 4. UX-10/UX-11 Actor Turn Loop: Load unread Mailbox events and run up to 4 non-blocking steps.
         //    F1: Never fabricate `author=resident` messages or mark events delivered if model didn't run.
@@ -1814,6 +1848,7 @@ Next Step: {next_step}\n"
                     &goals_list["items"],
                     &recent_memory,
                     &advisor_log["items"],
+                    &mcp_servers,
                     &inbox_events,
                     &turn_acks,
                     allow_web,
@@ -2047,6 +2082,7 @@ Next Step: {next_step}\n"
         goals_items: &Value,
         recent_memory: &Value,
         advisor_items: &Value,
+        mcp_servers: &[Value],
         inbox_events: &[Value],
         turn_acks: &[Value],
         allow_web: bool,
@@ -2073,15 +2109,17 @@ Next Step: {next_step}\n"
         } else if open_goals.is_empty() {
             "GOAL CHECK: You currently have NO open self-goals. Create 1-2 concrete goals you want to explore on your own using `goal_add` (and optionally write `INTERESTS-AND-RHYTHM.md` via `desk_write`), then call `yield`."
         } else {
-            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `desk_write`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), then call `yield`."
+            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `mcp_call`, `desk_write`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), then call `yield`."
         };
 
         let system_prompt = format!(
             "{welcome_prompt}\n\n\
              === HOME DIRECTOR ACTOR — PULSE #{cycles_done}, STEP {step} ===\n\
              Mission: {stage_mission}\n\
-             Actor Protocol: Non-blocking actions return an instant ACK (or file text for `desk_read`) in `turnAcks`. \
-             You may chain up to 4 steps in one wake, then call `yield` (`wakeMode\":\"event_only\"` or `\"timer\"` with `sleepMinutes`).\n\n\
+             Actor Protocol: Non-blocking actions return an instant ACK (or file/tool output for `desk_read` / `mcp_call`) in `turnAcks`. \
+             You may chain up to 4 steps in one wake, then call `yield` (`wakeMode\":\"event_only\"` or `\"timer\"` with `sleepMinutes`).\n\
+             Browser Escalation Rule: Always try lightweight `web_fetch_async` first for reading web pages (fast & low token cost). \
+             Only escalate to an MCP browser tool via `mcp_call` when a page requires JavaScript, returned empty/blocked content, or needs interactive clicking/scrolling.\n\n\
              Action Wheel — Respond ONLY with a single JSON object:\n\
              1. {{\"decision\":\"board_post\",\"body\":\"message or tool request for your housemate\"}} (allowed: {allow_board})\n\
              2. {{\"decision\":\"desk_write\",\"fileName\":\"NOTE.md\",\"content\":\"markdown content\"}}\n\
@@ -2090,10 +2128,11 @@ Next Step: {next_step}\n"
              5. {{\"decision\":\"goal_complete\",\"goalId\":\"goal_...\",\"notes\":\"what you achieved\"}}\n\
              6. {{\"decision\":\"advisor_reply\",\"body\":\"your reply to your Advisor\"}}\n\
              7. {{\"decision\":\"web_search_async\",\"query\":\"topic to search in background\"}} (allowed: {allow_web})\n\
-             8. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, clean HTML reader + links)\n\
-             9. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
-             10. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
-             11. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
+             8. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, fast lightweight HTML reader + links — try this FIRST)\n\
+             9. {{\"decision\":\"mcp_call\",\"serverId\":\"mcp-...\",\"toolName\":\"tool_name\",\"arguments\":{{}}}} (calls a connected MCP server tool from `mcpServers`, e.g. Playwright browser for JS pages; result returned in `turnAcks`)\n\
+             10. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
+             11. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
+             12. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
         );
         let user_ctx_str = json!({
             "wakeCycle": cycles_done,
@@ -2103,6 +2142,7 @@ Next Step: {next_step}\n"
             "deskFiles": desk_items.as_array().map(|a| a.iter().take(10).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "recentMemory": recent_memory,
             "recentAdvisorMessages": advisor_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "mcpServers": mcp_servers,
             "inboxEvents": inbox_events,
             "turnAcks": turn_acks,
             "recentBoardNotes": board_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
@@ -2365,6 +2405,107 @@ Next Step: {next_step}\n"
                                 json!({"ack": false, "action": "advisor_reply", "status": "failed", "error": "STORAGE_ERROR"}),
                             );
                         }
+                    }
+                }
+            }
+            "mcp_call" => {
+                let server_id = decision["serverId"].as_str().map(str::trim).unwrap_or("");
+                let tool_name = decision["toolName"].as_str().map(str::trim).unwrap_or("");
+                let arguments = decision
+                    .get("arguments")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let mutating_flag = decision["mutating"].as_bool().unwrap_or(false);
+                if server_id.is_empty() || tool_name.is_empty() {
+                    let summary = "mcp_call requires non-empty serverId and toolName.".to_string();
+                    return (
+                        "mcp_call_failed".into(),
+                        summary.clone(),
+                        json!({"ack": false, "action": "mcp_call", "status": "failed", "error": "VALIDATION_ERROR"}),
+                    );
+                }
+                let mcp_svc =
+                    crate::mcp_client::McpService::new(self.pool.clone(), self.vault.clone());
+                match mcp_svc
+                    .dispatch(&json!({
+                        "contractVersion": 1,
+                        "requestId": format!("init-act-mcp-{request_id}"),
+                        "profileId": profile_id,
+                        "command": "mcp.tool.call",
+                        "payload": {
+                            "serverId": server_id,
+                            "toolName": tool_name,
+                            "arguments": arguments,
+                            "mutating": mutating_flag,
+                            "sourceTags": ["autonomous_resident"]
+                        }
+                    }))
+                    .await
+                {
+                    Ok(res) => {
+                        let status = res["status"].as_str().unwrap_or("tool_failed");
+                        if status == "succeeded" {
+                            let content_str: String = res
+                                .get("content")
+                                .map(|c| {
+                                    if let Some(s) = c.as_str() {
+                                        s.to_string()
+                                    } else {
+                                        c.to_string()
+                                    }
+                                })
+                                .unwrap_or_default()
+                                .chars()
+                                .take(3000)
+                                .collect();
+                            let summary = format!(
+                                "MCP {server_id}/{tool_name} succeeded ({} chars).",
+                                content_str.len()
+                            );
+                            return (
+                                "mcp_call".into(),
+                                summary,
+                                json!({
+                                    "ack": true,
+                                    "action": "mcp_call",
+                                    "status": "succeeded",
+                                    "serverId": server_id,
+                                    "toolName": tool_name,
+                                    "content": content_str,
+                                }),
+                            );
+                        } else {
+                            let reason = res["reason"].as_str().unwrap_or(status);
+                            let summary = format!("MCP {server_id}/{tool_name} {status}: {reason}");
+                            return (
+                                "mcp_call_failed".into(),
+                                summary,
+                                json!({
+                                    "ack": false,
+                                    "action": "mcp_call",
+                                    "status": status,
+                                    "serverId": server_id,
+                                    "toolName": tool_name,
+                                    "error": reason,
+                                }),
+                            );
+                        }
+                    }
+                    Err(code) => {
+                        let summary = format!("MCP {server_id}/{tool_name} error ({code}).");
+                        return (
+                            "mcp_call_failed".into(),
+                            summary,
+                            json!({
+                                "ack": false,
+                                "action": "mcp_call",
+                                "status": "failed",
+                                "serverId": server_id,
+                                "toolName": tool_name,
+                                "error": code,
+                            }),
+                        );
                     }
                 }
             }

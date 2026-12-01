@@ -83,10 +83,10 @@ interface ResidentGoalItem {
 interface AdvisorLogItem {
   id: string;
   author: 'advisor' | 'resident';
-  kind: string;
-  summary: string;
-  body: string;
-  status: string;
+  reason: string;
+  decision: string;
+  assessment: string;
+  message: string | null;
   createdAt: string;
 }
 
@@ -250,14 +250,14 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
     setError('');
     setNotice('');
     try {
-      const r = await client.call<{summary: string}>('advisor.check.run', {
+      const r = await client.call<{assessment: string; decision: string}>('advisor.check.run', {
         reason: 'manual',
         locale: locale === 'pl' ? 'pl' : 'en',
       }, undefined, profileId);
       if (!r.ok) {
         setError(r.error.messageKey);
       } else {
-        setNotice(r.result.summary);
+        setNotice(r.result.assessment || r.result.decision);
         await loadAll(profileId);
       }
     } catch {
@@ -628,7 +628,9 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               {advisorLog.map(entry => (
                 <li key={entry.id}>
                   <strong>{entry.author === 'advisor' ? text('advisorCorner.authorAdvisor') : (overview?.residentName || text('advisorCorner.authorResident'))}</strong>{' '}
-                  <span className="muted">[{entry.kind}]</span>: {entry.body || entry.summary}
+                  <span className="muted">[{entry.decision}]</span>
+                  {entry.assessment && <>: {entry.assessment}</>}
+                  {entry.message && <div className="muted">{entry.message}</div>}
                 </li>
               ))}
             </ul>

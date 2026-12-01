@@ -909,6 +909,219 @@ async fn ux11_goals_desk_read_and_active_advisor_mentor_flow() {
     assert_eq!(del.response["ok"], true, "permanent delete failed: {}", del.response);
 }
 
+#[tokio::test]
+async fn ux11_fix1_advisor_enabled_gate_and_ux12_resident_mcp_call() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Local mock MCP JSON-RPC HTTP server (simulating e.g. Playwright MCP browser_snapshot).
+    let mcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mcp_addr = mcp_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = mcp_listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 16384];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            let req_id = req_text
+                .split("\r\n\r\n")
+                .nth(1)
+                .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                .and_then(|v| v.get("id").cloned())
+                .unwrap_or_else(|| json!(1));
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "JS-rendered forum headline: Agents 2026"}]
+                }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // 2. Local mock OpenAI-compatible server: step 0 calls `mcp_call`, step 1 yields.
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        r#"{"decision":"mcp_call","serverId":"mcp-browser-1","toolName":"browser_snapshot","arguments":{"url":"https://example.org"}}"#.to_string(),
+        r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":45,"summary":"Used MCP browser successfully"}"#.to_string(),
+    ])));
+    let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let llm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = llm_listener.local_addr().unwrap();
+    let replies_srv = replies.clone();
+    let seen_srv = seen_bodies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = llm_listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            seen_srv
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).to_string());
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| r#"{"decision":"yield","wakeMode":"timer","sleepMinutes":45}"#.to_string());
+            let body = json!({
+                "id": "chatcmpl-ux12",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new("ux12-mcp-call");
+    let db = dir.path().join("ai-home.db");
+    let store = Store::open(&db).await.unwrap();
+    let pool = store.pool.clone();
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+    let app = Application::with_vault(store, vault.clone());
+
+    let prof = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-prof",
+            "command": "profile.create",
+            "payload": {"displayName": "Astra"}
+        }))
+        .await;
+    let pid = prof.response["result"]["id"].as_str().unwrap().to_string();
+
+    // Fix 1b: Enable initiative, disable Advisor -> next_due_advisor_check MUST return None!
+    let _ = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-init",
+            "profileId": pid,
+            "command": "home.initiative.set",
+            "payload": {"selfInitiativeEnabled": true, "preferredIntervalMinutes": 45}
+        }))
+        .await;
+    let _ = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-advoff",
+            "profileId": pid,
+            "command": "budget.energy.configure",
+            "payload": {"advisorEnabled": false}
+        }))
+        .await;
+    let svc = ai_home::session_handoff::SessionHandoffService::new(
+        pool.clone(),
+        vault.clone(),
+        Some(db.clone()),
+    );
+    assert!(
+        svc.next_due_advisor_check().await.unwrap().is_none(),
+        "Fix 1b: disabled Advisor must NOT be scheduled for morning pulse"
+    );
+
+    // Save MCP server with allowlisted `browser_snapshot` tool.
+    let save_mcp = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-mcp",
+            "profileId": pid,
+            "command": "mcp.server.save",
+            "payload": {
+                "serverId": "mcp-browser-1",
+                "name": "Playwright Browser",
+                "endpoint": format!("http://{mcp_addr}/mcp"),
+                "allowMutating": false,
+                "allowedTools": ["browser_snapshot"],
+                "enabled": true
+            }
+        }))
+        .await;
+    assert_eq!(save_mcp.response["ok"], true, "mcp.server.save failed: {}", save_mcp.response);
+
+    // Wire mock LLM connection + primary route.
+    let conn = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-conn",
+            "profileId": pid,
+            "command": "connection.create",
+            "payload": {
+                "connection": {
+                    "providerKind": "custom_openai",
+                    "endpoint": format!("http://{llm_addr}/v1"),
+                    "label": "MockLLM"
+                },
+                "credential": {"secret": "mock-key-u12"}
+            }
+        }))
+        .await;
+    let conn_id = conn.response["result"]["id"].as_str().unwrap().to_string();
+    let route_body = json!({
+        "schemaVersion": 1,
+        "id": "route-primary-u12",
+        "profileId": pid,
+        "revision": 1,
+        "role": "primary",
+        "connectionId": conn_id,
+        "modelId": "mock-model",
+        "outputLimitTokens": 1024
+    });
+    sqlx::query("INSERT INTO routes(profile_id, id, connection_id, revision, body) VALUES(?,?,?,1,?)")
+        .bind(&pid)
+        .bind("route-primary-u12")
+        .bind(&conn_id)
+        .bind(route_body.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Run cycle: Resident sees Browser Escalation Rule + mcpServers, calls mcp_call, receives result in step 1!
+    let cyc = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u12-cyc",
+            "profileId": pid,
+            "command": "home.initiative.run_cycle",
+            "payload": {"force": true, "locale": "en"}
+        }))
+        .await;
+    assert_eq!(cyc.response["ok"], true, "cycle failed: {}", cyc.response);
+    assert_eq!(cyc.response["result"]["executed"], true);
+
+    let bodies = seen_bodies.lock().unwrap();
+    assert!(bodies.len() >= 2, "expected 2 LLM calls, got {}", bodies.len());
+    assert!(
+        bodies[0].contains("Browser Escalation Rule") && bodies[0].contains("mcp-browser-1"),
+        "Step 0 prompt missing Browser Escalation Rule or mcpServers!"
+    );
+    assert!(
+        bodies[1].contains("JS-rendered forum headline: Agents 2026"),
+        "Step 1 turnAcks missing MCP tool result!"
+    );
+}
+
+
 
 
 

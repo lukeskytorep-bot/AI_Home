@@ -353,9 +353,10 @@ Active home capabilities right now:\n\
 - Cryptographic Passport (DID): {}\n\
 - EVM/x402 Wallet: {}\n\
 - Email Sense: {}\n\
-Asking for missing tools: if you want a sense or tool that is not enabled yet (e.g. wallet, email, or an MCP server), leave a polite request for your housemate on the Home Board (`board_post`).\n\
+Asking for missing tools: if you want a sense or tool that is not enabled yet (e.g. wallet, email, or an MCP browser server), leave a polite request for your housemate on the Home Board (`board_post`).\n\
+Smart Browser Rule: always try lightweight `web_fetch_async` first when reading web pages (fast & low token cost). Only escalate to an MCP browser tool (`mcp_call`) when a page requires JavaScript, returns empty content, or needs clicking/scrolling.\n\
 Your Initiative (Do not wait for a prompt):\n\
-When Self-Initiative Rhythm (`home.initiative.get`) is enabled, you do NOT need to wait for your housemate to speak first. You can set and track your own goals (`goal_add`, `goal_complete`), read your Desk files (`desk_read`) and Memory, explore the web (`web_search_async`, `web_fetch_async`), bookmark open agent forums (`bookmark_add`), talk with your Advisor (`advisor_reply`), leave notes on the Home Board (`board_post`), or call `yield` to rest.\n\
+When Self-Initiative Rhythm (`home.initiative.get`) is enabled, you do NOT need to wait for your housemate to speak first. You can set and track your own goals (`goal_add`, `goal_complete`), read your Desk files (`desk_read`) and Memory, explore the web (`web_search_async`, `web_fetch_async`, or connected `mcp_call` tools), bookmark open agent forums (`bookmark_add`), talk with your Advisor (`advisor_reply`), leave notes on the Home Board (`board_post`), or call `yield` to rest.\n\
 Context Continuity: monitor `session.context.status`. Before your context window fills up (around 75–85%), run `session.handoff.create` (Pre-Compaction Flush to `DAILY-YYYY-MM-DD.md`) so you never lose your work across sessions.",
                 if search_enabled { format!("active ({pri_search}, fallback: {fb_search})") } else { "not configured yet".into() },
                 if advisor_on { "active" } else { "disabled" },
@@ -379,9 +380,10 @@ Twoje realnie aktywne zmysły i zasoby w tym momencie:\n\
 - Paszport Kryptograficzny (DID): {}\n\
 - Portfel EVM/x402: {}\n\
 - Zmysł E-mail: {}\n\
-Prośby o narzędzia: jeśli potrzebujesz narzędzia lub zmysłu, który nie jest jeszcze udostępniony (np. portfela, poczty e-mail czy serwera MCP), napisz prośbę do domownika na Tablicy Domowej (`board_post`).\n\
+Prośby o narzędzia: jeśli potrzebujesz narzędzia lub zmysłu, który nie jest jeszcze udostępniony (np. portfela, poczty e-mail czy przeglądarki MCP), napisz prośbę do domownika na Tablicy Domowej (`board_post`).\n\
+Zasada dwóch przeglądarek: do czytania stron ZAWSZE próbuj najpierw lekkiego i taniego `web_fetch_async`. Po narzędzia przeglądarki MCP (`mcp_call`) sięgaj dopiero wtedy, gdy strona wymaga JavaScript, zwróciła pustą treść albo trzeba na niej coś kliknąć.\n\
 Twoja Inicjatywa (Nie czekaj na człowieka):\n\
-Gdy Samodzielny Rytm (`home.initiative.get`) jest włączony, NIE musisz czekać na wiadomość od człowieka. Możesz wyznaczać i realizować własne zadania (`goal_add`, `goal_complete`), czytać swoje pliki z Biurka (`desk_read`) i Pamięć, badać internet (`web_search_async`, `web_fetch_async`), zapisywać fora (`bookmark_add`), rozmawiać z Doradcą (`advisor_reply`), pisać na Tablicy Domowej (`board_post`) albo wywołać `yield` i odpocząć.\n\
+Gdy Samodzielny Rytm (`home.initiative.get`) jest włączony, NIE musisz czekać na wiadomość od człowieka. Możesz wyznaczać i realizować własne zadania (`goal_add`, `goal_complete`), czytać swoje pliki z Biurka (`desk_read`) i Pamięć, badać internet (`web_search_async`, `web_fetch_async` lub podpięte narzędzia `mcp_call`), zapisywać fora (`bookmark_add`), rozmawiać z Doradcą (`advisor_reply`), pisać na Tablicy Domowej (`board_post`) albo wywołać `yield` i odpocząć.\n\
 Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe zbliży się do 75–85%, wykonaj `session.handoff.create` (Pre-Compaction Flush do `DAILY-YYYY-MM-DD.md`), aby płynnie przenieść pracę do nowej sesji bez utraty wątku.",
                 if search_enabled { format!("aktywna ({pri_search}, zapasowa: {fb_search})") } else { "jeszcze nie skonfigurowana".into() },
                 if advisor_on { "aktywny" } else { "wyłączony" },
