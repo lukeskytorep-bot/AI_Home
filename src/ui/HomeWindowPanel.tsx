@@ -87,6 +87,20 @@ interface AdvisorLogItem {
   decision: string;
   assessment: string;
   message: string | null;
+  priority?: 'normal' | 'urgent';
+  urgentReason?: string | null;
+  createdAt: string;
+}
+
+interface EmailMessageItem {
+  id: string;
+  direction: 'outbound' | 'inbound';
+  fromAddress: string;
+  peerAddress: string;
+  subject: string;
+  body: string;
+  deliveryStatus: 'queued' | 'accepted_by_service' | 'uncertain' | 'failed' | 'received';
+  statusDetail?: string;
   createdAt: string;
 }
 
@@ -109,6 +123,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [board, setBoard] = useState<BoardNote[]>([]);
   const [goals, setGoals] = useState<ResidentGoalItem[]>([]);
   const [advisorLog, setAdvisorLog] = useState<AdvisorLogItem[]>([]);
+  const [emailMessages, setEmailMessages] = useState<EmailMessageItem[]>([]);
   const [desk, setDesk] = useState<DeskFile[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [ctxStatus, setCtxStatus] = useState<ContextStatusView | null>(null);
@@ -181,14 +196,16 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       // Optional UX-8 commands in older mocks.
     }
     try {
-      const [goalsRes, advRes] = await Promise.all([
+      const [goalsRes, advRes, emRes] = await Promise.all([
         client.call<{items: ResidentGoalItem[]}>('home.goals.list', {}, undefined, pid),
         client.call<{items: AdvisorLogItem[]}>('advisor.log.list', {}, undefined, pid),
+        client.call<{items: EmailMessageItem[]}>('email.message.list', {}, undefined, pid),
       ]);
       if (goalsRes.ok) setGoals(goalsRes.result.items);
       if (advRes.ok) setAdvisorLog(advRes.result.items);
+      if (emRes.ok) setEmailMessages(emRes.result.items);
     } catch {
-      // Optional UX-11 commands in older mocks.
+      // Optional UX-11 / Paczka 5 commands in older mocks.
     }
   }, [client, desktop]);
 
@@ -540,7 +557,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
 
       <div className="settings-tabs" role="tablist" aria-label={text('homelife.title')} style={{marginTop: '0.75rem'}}>
         <button type="button" role="tab" aria-selected={tab === 'timeline'} className={'settings-tab' + (tab === 'timeline' ? ' active' : '')} onClick={() => setTab('timeline')}>
-          {text('timeline.tabTitle')} ({board.length + advisorLog.length})
+          {text('timeline.tabTitle')} ({board.length + advisorLog.length + emailMessages.length})
         </button>
         <button type="button" role="tab" aria-selected={tab === 'board'} className={'settings-tab' + (tab === 'board' ? ' active' : '')} onClick={() => setTab('board')}>
           {text('homelife.tab.board')} ({board.length})
@@ -569,6 +586,8 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             createdAt: n.createdAt,
             authorLabel: n.author === 'human' ? (overview?.humanName || text('homelife.authorHuman')) : (overview?.residentName || text('homelife.authorResident')),
             tag: text('homelife.tab.board'),
+            urgentBadge: false,
+            urgentReason: '' as string,
             body: n.body,
           })),
           ...advisorLog.map(e => ({
@@ -576,7 +595,20 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             createdAt: e.createdAt,
             authorLabel: e.author === 'advisor' ? text('advisorCorner.authorAdvisor') : (overview?.residentName || text('advisorCorner.authorResident')),
             tag: e.decision,
+            urgentBadge: e.priority === 'urgent',
+            urgentReason: e.urgentReason || '',
             body: [e.assessment, e.message].filter(Boolean).join(' — '),
+          })),
+          ...emailMessages.map(m => ({
+            id: 'e-' + m.id,
+            createdAt: m.createdAt,
+            authorLabel: m.direction === 'outbound'
+              ? `${overview?.residentName || text('homelife.authorResident')} → ${m.peerAddress}`
+              : `${m.peerAddress} → ${overview?.residentName || text('homelife.authorResident')}`,
+            tag: `${text('channels.emailTitle')} · ${text('email.status.' + m.deliveryStatus)}`,
+            urgentBadge: false,
+            urgentReason: '' as string,
+            body: `${m.subject}: ${m.body}`,
           })),
         ].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
@@ -601,7 +633,17 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
                 {unified.map(item => (
                   <li key={item.id}>
                     <strong>{item.authorLabel}</strong>{' '}
+                    {item.urgentBadge && (
+                      <span className="pill" style={{marginRight: '0.35rem', fontWeight: 600}}>
+                        [{text('advisorCorner.priorityUrgent')}]
+                      </span>
+                    )}
                     <span className="muted">[{item.tag}{item.createdAt ? ` · ${item.createdAt.slice(0, 16).replace('T', ' ')}` : ''}]</span>: {item.body}
+                    {item.urgentBadge && item.urgentReason && (
+                      <div className="muted" style={{fontSize: '0.85rem'}}>
+                        {text('advisorCorner.urgentReasonLabel')}: {item.urgentReason}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -673,9 +715,19 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               {advisorLog.map(entry => (
                 <li key={entry.id}>
                   <strong>{entry.author === 'advisor' ? text('advisorCorner.authorAdvisor') : (overview?.residentName || text('advisorCorner.authorResident'))}</strong>{' '}
+                  {entry.priority === 'urgent' && (
+                    <span className="pill" style={{marginRight: '0.35rem', fontWeight: 600}}>
+                      [{text('advisorCorner.priorityUrgent')}]
+                    </span>
+                  )}
                   <span className="muted">[{entry.decision}]</span>
                   {entry.assessment && <>: {entry.assessment}</>}
                   {entry.message && <div className="muted">{entry.message}</div>}
+                  {entry.priority === 'urgent' && entry.urgentReason && (
+                    <div className="muted" style={{fontSize: '0.85rem'}}>
+                      {text('advisorCorner.urgentReasonLabel')}: {entry.urgentReason}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

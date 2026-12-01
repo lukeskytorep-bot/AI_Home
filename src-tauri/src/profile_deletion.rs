@@ -264,6 +264,7 @@ pub(crate) async fn delete_rows(tx: &mut Tx<'_>, profile: &str) -> Result<(), Fa
         "profile_survival_capsules",
         "profile_x402_ledger",
         "profile_x402_wallets",
+        "profile_email_messages",
         "profile_email_accounts",
         "profile_a2a_messages",
         "profile_passports",

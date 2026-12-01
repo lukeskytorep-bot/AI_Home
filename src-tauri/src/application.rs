@@ -194,6 +194,9 @@ impl Application {
                 | "email.account.list"
                 | "email.account.save"
                 | "email.account.delete"
+                | "email.message.list"
+                | "email.message.send"
+                | "email.message.poll"
         ) {
             let channels = crate::channels::ChannelsService::new(
                 self.store.pool.clone(),
@@ -201,7 +204,10 @@ impl Application {
             );
             return Ok(match channels.dispatch(r).await {
                 Ok(result) => {
-                    if command == "a2a.message.receive" {
+                    if command == "a2a.message.receive"
+                        || (command == "email.message.poll"
+                            && result["newCount"].as_u64().unwrap_or(0) > 0)
+                    {
                         if let Some(pid) = r["profileId"].as_str() {
                             let from = r["payload"]["fromDid"].as_str().unwrap_or("peer");
                             let body = r["payload"]["body"].as_str().unwrap_or("New A2A message");

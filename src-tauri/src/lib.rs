@@ -21,6 +21,7 @@ pub mod mcp_client;
 pub mod community_social;
 pub mod skills;
 pub mod channels;
+pub mod email_transport;
 pub mod sovereignty;
 pub mod web_sense;
 pub mod home_life;

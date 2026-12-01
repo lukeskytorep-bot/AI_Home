@@ -35,6 +35,18 @@ interface EmailAccountView {
   enabled: boolean;
 }
 
+interface EmailMessageView {
+  id: string;
+  direction: 'outbound' | 'inbound';
+  fromAddress: string;
+  peerAddress: string;
+  subject: string;
+  body: string;
+  deliveryStatus: 'queued' | 'accepted_by_service' | 'uncertain' | 'failed' | 'received';
+  statusDetail?: string;
+  createdAt: string;
+}
+
 export function ChannelsPanel({client, locale, desktop, profileId}: {
   client: Client;
   locale: string;
@@ -45,6 +57,7 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
   const [passport, setPassport] = useState<PassportView | null>(null);
   const [messages, setMessages] = useState<A2aMessageView[]>([]);
   const [emails, setEmails] = useState<EmailAccountView[]>([]);
+  const [emailMessages, setEmailMessages] = useState<EmailMessageView[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -61,17 +74,23 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
   const [allowSend, setAllowSend] = useState(false);
   const mailPassRef = useRef<HTMLInputElement>(null);
 
+  const [sendTo, setSendTo] = useState('');
+  const [sendSubject, setSendSubject] = useState('');
+  const [sendBody, setSendBody] = useState('');
+
   const loadAll = useCallback(async (pid: string) => {
     if (!desktop || !pid) return;
     try {
-      const [pRes, aRes, eRes] = await Promise.all([
+      const [pRes, aRes, eRes, emRes] = await Promise.all([
         client.call<{exists: boolean; passport: PassportView | null}>('passport.get', {}, undefined, pid),
         client.call<{items: A2aMessageView[]}>('a2a.message.list', {}, undefined, pid),
         client.call<{items: EmailAccountView[]}>('email.account.list', {}, undefined, pid),
+        client.call<{items: EmailMessageView[]}>('email.message.list', {}, undefined, pid),
       ]);
       if (pRes.ok) setPassport(pRes.result.exists ? pRes.result.passport : null);
       if (aRes.ok) setMessages(aRes.result.items);
       if (eRes.ok) setEmails(eRes.result.items);
+      if (emRes.ok) setEmailMessages(emRes.result.items);
     } catch {
       // Optional channels panel: stay quiet if test mock does not implement UX-4 commands.
     }
@@ -187,6 +206,58 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
     }
   }
 
+  async function sendEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!profileId || busy || !sendTo.trim() || !sendSubject.trim() || !sendBody.trim()) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{deduplicated: boolean; message: EmailMessageView}>('email.message.send', {
+        to: sendTo.trim(),
+        subject: sendSubject.trim(),
+        body: sendBody.trim(),
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        const st = r.result.message.deliveryStatus;
+        setNotice(`${text('email.status.' + st)}${r.result.message.statusDetail ? ` — ${r.result.message.statusDetail}` : ''}`);
+        if (st === 'accepted_by_service') {
+          setSendSubject('');
+          setSendBody('');
+        }
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pollEmail() {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call<{fetchedCount: number; newCount: number}>('email.message.poll', {
+        maxMessages: 15,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNotice(`${text('channels.emailPolled')} (${r.result.newCount} / ${r.result.fetchedCount})`);
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!desktop || !profileId) return null;
 
   return <section className="setup channels-panel" aria-labelledby="channels-title">
@@ -288,6 +359,48 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
           </div>
         </li>)}
       </ul>}
+      {emails.length > 0 && (
+        <div style={{marginTop: '1rem'}}>
+          <div className="actions-row" style={{marginBottom: '0.5rem'}}>
+            <button type="button" disabled={busy} onClick={() => void pollEmail()}>
+              {text('channels.emailPollBtn')}
+            </button>
+          </div>
+          {emails.some(a => a.allowSend && a.enabled) && (
+            <form onSubmit={e => void sendEmail(e)} className="compact-form">
+              <div className="grid-two">
+                <label>{text('channels.emailSendTo')}
+                  <input type="email" value={sendTo} onChange={e => setSendTo(e.target.value)} placeholder="contact@example.com" required />
+                </label>
+                <label>{text('channels.emailSendSubject')}
+                  <input value={sendSubject} onChange={e => setSendSubject(e.target.value)} maxLength={200} required />
+                </label>
+              </div>
+              <label>{text('channels.emailSendBody')}
+                <textarea rows={2} value={sendBody} onChange={e => setSendBody(e.target.value)} maxLength={8000} required />
+              </label>
+              <button type="submit" disabled={busy || !sendTo.trim() || !sendSubject.trim() || !sendBody.trim()}>
+                {text('channels.emailSendBtn')}
+              </button>
+            </form>
+          )}
+          {emailMessages.length > 0 && (
+            <ul className="autonomous-compact-list" style={{marginTop: '0.75rem'}}>
+              {emailMessages.map(m => (
+                <li key={m.id} className="autonomous-card">
+                  <div>
+                    <strong>{m.direction === 'outbound' ? `→ ${m.peerAddress}` : `← ${m.peerAddress}`}</strong>{' '}
+                    · <span className="pill">{text('email.status.' + m.deliveryStatus)}</span>
+                  </div>
+                  <div><strong>{m.subject}</strong></div>
+                  <div className="muted">{m.body}</div>
+                  {m.statusDetail && <div className="muted" style={{fontSize: '0.82rem'}}>{m.statusDetail}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   </section>;
 }

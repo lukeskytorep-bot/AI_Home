@@ -1013,7 +1013,20 @@
     "autonomy.advisorRouteSave": "Save Advisor model",
     "autonomy.advisorRouteSaved": "Advisor model saved.",
     "timeline.tabTitle": "Home Timeline",
-    "timeline.hint": "Unified chronological stream of housemate notes, Resident replies, and Advisor exchanges (no technical QA or private reflections).",
-    "timeline.empty": "No home activity on the timeline yet."
+    "timeline.hint": "Unified chronological stream of housemate notes, Resident replies, Advisor exchanges, and external messages (no technical QA or private reflections).",
+    "timeline.empty": "No home activity on the timeline yet.",
+    "advisorCorner.priorityUrgent": "Urgent",
+    "advisorCorner.urgentReasonLabel": "Urgent reason",
+    "email.status.queued": "Queued",
+    "email.status.accepted_by_service": "Accepted by service",
+    "email.status.uncertain": "Uncertain outcome",
+    "email.status.failed": "Not sent",
+    "email.status.received": "Received",
+    "channels.emailPollBtn": "Check inbox (IMAP)",
+    "channels.emailPolled": "Inbox checked",
+    "channels.emailSendTo": "Recipient email",
+    "channels.emailSendSubject": "Subject",
+    "channels.emailSendBody": "Message",
+    "channels.emailSendBtn": "Send email (SMTP)"
   }
 }

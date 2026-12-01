@@ -175,6 +175,75 @@
         "required": ["profileId", "accountId", "deleted"],
         "additionalProperties": false
       }
+    },
+    "email.message.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "accountId": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "email.message.send": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "accountId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "to": {"type": "string", "minLength": 3, "maxLength": 254},
+          "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+          "body": {"type": "string", "minLength": 1, "maxLength": 32768},
+          "idempotencyKey": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": ["to", "subject", "body"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "deduplicated": {"type": "boolean"},
+          "message": {"type": "object"}
+        },
+        "required": ["profileId", "deduplicated", "message"],
+        "additionalProperties": false
+      }
+    },
+    "email.message.poll": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "accountId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "maxMessages": {"type": "integer", "minimum": 1, "maximum": 50}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "accountId": {"type": "string", "minLength": 1},
+          "fetchedCount": {"type": "integer", "minimum": 0},
+          "newCount": {"type": "integer", "minimum": 0},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "accountId", "fetchedCount", "newCount", "items"],
+        "additionalProperties": false
+      }
     }
   }
 }

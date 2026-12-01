@@ -1013,7 +1013,20 @@
     "autonomy.advisorRouteSave": "Zapisz model Doradcy",
     "autonomy.advisorRouteSaved": "Model Doradcy został zapisany.",
     "timeline.tabTitle": "Oś Domu",
-    "timeline.hint": "Wspólny chronologiczny wątek: wiadomości domownika, odpowiedzi Mieszkańca oraz pytania i rady Doradcy (bez technicznych wpisów QA i prywatnych refleksji).",
-    "timeline.empty": "Na wspólnej osi domu nie ma jeszcze żadnych wpisów."
+    "timeline.hint": "Wspólny chronologiczny wątek: wiadomości domownika, odpowiedzi Mieszkańca, pytania i rady Doradcy oraz komunikacja zewnętrzna (bez technicznych wpisów QA i prywatnych refleksji).",
+    "timeline.empty": "Na wspólnej osi domu nie ma jeszcze żadnych wpisów.",
+    "advisorCorner.priorityUrgent": "Pilne",
+    "advisorCorner.urgentReasonLabel": "Powód pilności",
+    "email.status.queued": "W kolejce",
+    "email.status.accepted_by_service": "Przyjęte przez usługę",
+    "email.status.uncertain": "Niepewny wynik",
+    "email.status.failed": "Nie wysłano",
+    "email.status.received": "Odebrano",
+    "channels.emailPollBtn": "Sprawdź skrzynkę (IMAP)",
+    "channels.emailPolled": "Skrzynka sprawdzona",
+    "channels.emailSendTo": "Adres odbiorcy",
+    "channels.emailSendSubject": "Temat",
+    "channels.emailSendBody": "Treść wiadomości",
+    "channels.emailSendBtn": "Wyślij e-mail (SMTP)"
   }
 }

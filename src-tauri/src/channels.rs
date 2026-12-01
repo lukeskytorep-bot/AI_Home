@@ -31,6 +31,9 @@ pub fn supports(command: &str) -> bool {
             | "email.account.list"
             | "email.account.save"
             | "email.account.delete"
+            | "email.message.list"
+            | "email.message.send"
+            | "email.message.poll"
     )
 }
 
@@ -42,6 +45,8 @@ pub fn mutates(command: &str) -> bool {
             | "a2a.message.receive"
             | "email.account.save"
             | "email.account.delete"
+            | "email.message.send"
+            | "email.message.poll"
     )
 }
 
@@ -200,6 +205,15 @@ impl ChannelsService {
             "email.account.save" => self.save_email_account(profile_id, request_id, payload).await,
             "email.account.delete" => {
                 self.delete_email_account(profile_id, request_id, payload)
+                    .await
+            }
+            "email.message.list" => self.list_email_messages(profile_id, payload).await,
+            "email.message.send" => {
+                self.send_email_message(profile_id, request_id, payload)
+                    .await
+            }
+            "email.message.poll" => {
+                self.poll_email_messages(profile_id, request_id, payload)
                     .await
             }
             _ => Err("UNKNOWN_COMMAND".into()),
@@ -891,6 +905,432 @@ impl ChannelsService {
             "profileId": profile_id,
             "accountId": account_id,
             "deleted": rows > 0,
+        });
+        self.save_receipt(request_id, &fingerprint, &result).await?;
+        Ok(result)
+    }
+
+    async fn resolve_email_account(
+        &self,
+        profile_id: &str,
+        account_id: Option<&str>,
+        require_send: bool,
+    ) -> Result<Value, String> {
+        let rows = sqlx::query(
+            "SELECT body FROM profile_email_accounts WHERE profile_id=? ORDER BY id ASC",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        for row in rows {
+            let body: Value =
+                serde_json::from_str(row.get::<&str, _>("body")).map_err(|_| "STORAGE_ERROR")?;
+            if let Some(wanted) = account_id {
+                if body["id"].as_str() != Some(wanted) {
+                    continue;
+                }
+            }
+            if !body["enabled"].as_bool().unwrap_or(false) {
+                if account_id.is_some() {
+                    return Err("POLICY_DENIED".into());
+                }
+                continue;
+            }
+            if require_send && !body["allowSend"].as_bool().unwrap_or(false) {
+                if account_id.is_some() {
+                    return Err("POLICY_DENIED".into());
+                }
+                continue;
+            }
+            return Ok(body);
+        }
+        Err("NOT_FOUND".into())
+    }
+
+    async fn list_email_messages(
+        &self,
+        profile_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let filter_account = payload.get("accountId").and_then(Value::as_str);
+        let rows = sqlx::query(
+            "SELECT body FROM profile_email_messages WHERE profile_id=? ORDER BY rowid DESC LIMIT 200",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        let mut items = Vec::new();
+        for row in rows {
+            let body: Value =
+                serde_json::from_str(row.get::<&str, _>("body")).map_err(|_| "STORAGE_ERROR")?;
+            if let Some(acc) = filter_account {
+                if body["accountId"].as_str() != Some(acc) {
+                    continue;
+                }
+            }
+            items.push(body);
+        }
+        Ok(json!({
+            "profileId": profile_id,
+            "items": items,
+        }))
+    }
+
+    async fn send_email_message(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let account_id_opt = payload
+            .get("accountId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let to = payload["to"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| valid_email(s))
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let subject = payload["subject"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let body_text = payload["body"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let idempotency_key = payload
+            .get("idempotencyKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let fingerprint = sha256_hex(
+            json!([
+                "email.message.send",
+                profile_id,
+                account_id_opt,
+                to,
+                subject,
+                body_text,
+                idempotency_key
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+        self.autonomous_outbound_fence(profile_id).await?;
+
+        // Advisor shield blocks secret/private reflection leakage over external email.
+        let shield_notes = scan_advisor_shield(&format!("{subject}\n{body_text}"));
+        if !shield_notes.is_empty() {
+            return Err("POLICY_DENIED".into());
+        }
+
+        let account = self
+            .resolve_email_account(profile_id, account_id_opt, true)
+            .await?;
+        let account_id = account["id"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let from_addr = account["address"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let imap_host = account["imapHost"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let smtp_host = account["smtpHost"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let cred_ref = account["vaultCredentialRef"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "CREDENTIAL_REQUIRED".to_string())?
+            .to_string();
+
+        // Idempotency protection: never duplicate greetings/messages across restarts or retries
+        // when a prior attempt is queued, accepted_by_service, or uncertain.
+        if let Some(ikey) = idempotency_key {
+            let existing_rows = sqlx::query(
+                "SELECT body FROM profile_email_messages WHERE profile_id=? ORDER BY rowid DESC LIMIT 200",
+            )
+            .bind(profile_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?;
+            for row in existing_rows {
+                if let Ok(prev) = serde_json::from_str::<Value>(row.get::<&str, _>("body")) {
+                    if prev["direction"].as_str() == Some("outbound")
+                        && prev["idempotencyKey"].as_str() == Some(ikey)
+                        && matches!(
+                            prev["deliveryStatus"].as_str(),
+                            Some("queued" | "accepted_by_service" | "uncertain")
+                        )
+                    {
+                        let result = json!({
+                            "profileId": profile_id,
+                            "deduplicated": true,
+                            "message": prev,
+                        });
+                        self.save_receipt(request_id, &fingerprint, &result).await?;
+                        return Ok(result);
+                    }
+                }
+            }
+        }
+
+        let password = Zeroizing::new(
+            self.vault
+                .secret(email_scope(profile_id, &account_id, &imap_host), cred_ref)
+                .await
+                .map_err(|_| "CREDENTIAL_REQUIRED".to_string())?,
+        );
+
+        let msg_id = format!(
+            "em_{}_{}",
+            Utc::now().timestamp_millis(),
+            &sha256_hex(request_id.as_bytes())[..8]
+        );
+        let rfc_message_id = format!("<{msg_id}@aihome.local>");
+        let now = Utc::now().to_rfc3339();
+
+        // Step 1: Persist durably as `queued` BEFORE network I/O.
+        let mut record = json!({
+            "schemaVersion": 1,
+            "id": msg_id,
+            "profileId": profile_id,
+            "accountId": account_id,
+            "revision": 1,
+            "direction": "outbound",
+            "idempotencyKey": idempotency_key,
+            "remoteMessageId": rfc_message_id,
+            "fromAddress": from_addr,
+            "peerAddress": to,
+            "subject": subject,
+            "body": body_text,
+            "deliveryStatus": "queued",
+            "statusDetail": "Queued locally before SMTP handoff",
+            "shieldNotes": [],
+            "createdAt": now,
+            "updatedAt": now,
+        });
+        sqlx::query(
+            "INSERT INTO profile_email_messages(profile_id, id, revision, body) VALUES(?,?,1,?)",
+        )
+        .bind(profile_id)
+        .bind(&msg_id)
+        .bind(record.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        // Step 2: Execute real SMTP handoff and record honest outcome.
+        let outcome = crate::email_transport::smtp_send_real(
+            &smtp_host,
+            &from_addr,
+            password.as_str(),
+            &from_addr,
+            to,
+            subject,
+            body_text,
+            &rfc_message_id,
+        )
+        .await;
+
+        let (status, detail) = match outcome {
+            crate::email_transport::SmtpOutcome::AcceptedByService(msg) => {
+                ("accepted_by_service", msg)
+            }
+            crate::email_transport::SmtpOutcome::Uncertain(msg) => ("uncertain", msg),
+            crate::email_transport::SmtpOutcome::Failed(msg) => ("failed", msg),
+        };
+        let finished_at = Utc::now().to_rfc3339();
+        record["revision"] = json!(2);
+        record["deliveryStatus"] = json!(status);
+        record["statusDetail"] = json!(detail);
+        record["updatedAt"] = json!(finished_at);
+
+        sqlx::query(
+            "UPDATE profile_email_messages SET revision=2, body=? WHERE profile_id=? AND id=?",
+        )
+        .bind(record.to_string())
+        .bind(profile_id)
+        .bind(&msg_id)
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        let result = json!({
+            "profileId": profile_id,
+            "deduplicated": false,
+            "message": record,
+        });
+        self.save_receipt(request_id, &fingerprint, &result).await?;
+        Ok(result)
+    }
+
+    async fn poll_email_messages(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let account_id_opt = payload
+            .get("accountId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let max_messages = payload
+            .get("maxMessages")
+            .and_then(Value::as_u64)
+            .unwrap_or(15)
+            .clamp(1, 50) as usize;
+
+        let fingerprint = sha256_hex(
+            json!([
+                "email.message.poll",
+                profile_id,
+                account_id_opt,
+                max_messages
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let account = self
+            .resolve_email_account(profile_id, account_id_opt, false)
+            .await?;
+        let account_id = account["id"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let address = account["address"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let imap_host = account["imapHost"]
+            .as_str()
+            .ok_or_else(|| "STORAGE_ERROR".to_string())?
+            .to_string();
+        let cred_ref = account["vaultCredentialRef"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "CREDENTIAL_REQUIRED".to_string())?
+            .to_string();
+
+        let password = Zeroizing::new(
+            self.vault
+                .secret(email_scope(profile_id, &account_id, &imap_host), cred_ref)
+                .await
+                .map_err(|_| "CREDENTIAL_REQUIRED".to_string())?,
+        );
+
+        let fetched = crate::email_transport::imap_poll_real(
+            &imap_host,
+            &address,
+            password.as_str(),
+            max_messages,
+        )
+        .await
+        .map_err(|_| "PROVIDER_UNAVAILABLE".to_string())?;
+
+        // Load existing remoteMessageIds for deduplication.
+        let existing_rows = sqlx::query(
+            "SELECT body FROM profile_email_messages WHERE profile_id=? ORDER BY rowid DESC LIMIT 500",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        let mut seen_remote_ids = std::collections::HashSet::new();
+        for row in existing_rows {
+            if let Ok(prev) = serde_json::from_str::<Value>(row.get::<&str, _>("body")) {
+                if let Some(rmid) = prev["remoteMessageId"].as_str() {
+                    seen_remote_ids.insert(rmid.to_string());
+                }
+            }
+        }
+
+        let mut new_items = Vec::new();
+        for (idx, item) in fetched.iter().enumerate() {
+            let remote_id = if !item.remote_message_id.is_empty() {
+                item.remote_message_id.clone()
+            } else {
+                format!(
+                    "hash:{}",
+                    sha256_hex(
+                        format!("{}|{}|{}|{}", item.from, item.subject, item.date, item.body)
+                            .as_bytes()
+                    )
+                )
+            };
+            if seen_remote_ids.contains(&remote_id) {
+                continue;
+            }
+            seen_remote_ids.insert(remote_id.clone());
+
+            let shield_notes = scan_advisor_shield(&format!("{}\n{}", item.subject, item.body));
+            let msg_id = format!(
+                "em_in_{}_{}",
+                Utc::now().timestamp_millis(),
+                &sha256_hex(format!("{remote_id}:{idx}").as_bytes())[..8]
+            );
+            let now = Utc::now().to_rfc3339();
+            let record = json!({
+                "schemaVersion": 1,
+                "id": msg_id,
+                "profileId": profile_id,
+                "accountId": account_id,
+                "revision": 1,
+                "direction": "inbound",
+                "idempotencyKey": null,
+                "remoteMessageId": remote_id,
+                "fromAddress": item.from,
+                "peerAddress": item.from,
+                "subject": item.subject,
+                "body": item.body,
+                "deliveryStatus": "received",
+                "statusDetail": if item.date.is_empty() { "Received via IMAP".to_string() } else { format!("Received via IMAP ({})", item.date) },
+                "shieldNotes": shield_notes,
+                "createdAt": now,
+                "updatedAt": now,
+            });
+            sqlx::query(
+                "INSERT INTO profile_email_messages(profile_id, id, revision, body) VALUES(?,?,1,?)",
+            )
+            .bind(profile_id)
+            .bind(&msg_id)
+            .bind(record.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?;
+            new_items.push(record);
+        }
+
+        let result = json!({
+            "profileId": profile_id,
+            "accountId": account_id,
+            "fetchedCount": fetched.len(),
+            "newCount": new_items.len(),
+            "items": new_items,
         });
         self.save_receipt(request_id, &fingerprint, &result).await?;
         Ok(result)

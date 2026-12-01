@@ -416,3 +416,300 @@ async fn channels_prevent_did_spoofing_and_support_email_vault_rotation_and_cros
     assert_eq!(recreate.response["ok"], true, "recreate after delete failed: {}", recreate.response);
 }
 
+#[tokio::test]
+async fn paczka5_real_two_way_smtp_imap_delivery_states_and_idempotency() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    // 1. Spawn a real local TCP SMTP server (accepts message with 250 OK).
+    let smtp_ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let smtp_ok_port = smtp_ok_listener.local_addr().unwrap().port();
+    let smtp_ok_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let smtp_ok_count_srv = smtp_ok_count.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = smtp_ok_listener.accept().await {
+            let counter = smtp_ok_count_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"220 mock-smtp ESMTP\r\n").await;
+                let mut line = String::new();
+                let mut in_data = false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let cmd = line.trim();
+                    if in_data {
+                        if cmd == "." {
+                            in_data = false;
+                            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let _ = reader.get_mut().write_all(b"250 2.0.0 Queued as OK123\r\n").await;
+                        }
+                        continue;
+                    }
+                    if cmd.starts_with("EHLO") {
+                        let _ = reader.get_mut().write_all(b"250-mock-smtp\r\n250 AUTH LOGIN\r\n").await;
+                    } else if cmd == "AUTH LOGIN" {
+                        let _ = reader.get_mut().write_all(b"334 VXNlcm5hbWU6\r\n").await;
+                        line.clear();
+                        let _ = reader.read_line(&mut line).await;
+                        let _ = reader.get_mut().write_all(b"334 UGFzc3dvcmQ6\r\n").await;
+                        line.clear();
+                        let _ = reader.read_line(&mut line).await;
+                        let _ = reader.get_mut().write_all(b"235 2.7.0 Auth OK\r\n").await;
+                    } else if cmd.starts_with("MAIL FROM") || cmd.starts_with("RCPT TO") {
+                        let _ = reader.get_mut().write_all(b"250 OK\r\n").await;
+                    } else if cmd == "DATA" {
+                        in_data = true;
+                        let _ = reader.get_mut().write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n").await;
+                    } else if cmd == "QUIT" {
+                        let _ = reader.get_mut().write_all(b"221 Bye\r\n").await;
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    // 2. Spawn a second SMTP server that drops connection AFTER final '.' (uncertain outcome).
+    let smtp_drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let smtp_drop_port = smtp_drop_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = smtp_drop_listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"220 drop-smtp ESMTP\r\n").await;
+            let mut line = String::new();
+            let mut in_data = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let cmd = line.trim();
+                if in_data {
+                    if cmd == "." {
+                        // Drop socket without replying 250!
+                        break;
+                    }
+                    continue;
+                }
+                if cmd.starts_with("EHLO") {
+                    let _ = reader.get_mut().write_all(b"250-drop-smtp\r\n250 AUTH LOGIN\r\n").await;
+                } else if cmd == "AUTH LOGIN" {
+                    let _ = reader.get_mut().write_all(b"334 VXNlcm5hbWU6\r\n").await;
+                    line.clear();
+                    let _ = reader.read_line(&mut line).await;
+                    let _ = reader.get_mut().write_all(b"334 UGFzc3dvcmQ6\r\n").await;
+                    line.clear();
+                    let _ = reader.read_line(&mut line).await;
+                    let _ = reader.get_mut().write_all(b"235 OK\r\n").await;
+                } else if cmd.starts_with("MAIL FROM") || cmd.starts_with("RCPT TO") {
+                    let _ = reader.get_mut().write_all(b"250 OK\r\n").await;
+                } else if cmd == "DATA" {
+                    in_data = true;
+                    let _ = reader.get_mut().write_all(b"354 Send data\r\n").await;
+                }
+            }
+        }
+    });
+
+    // 3. Spawn a real local TCP IMAP server returning 1 reply message.
+    let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap_port = imap_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = imap_listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK mock-imap ready\r\n").await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    let tag = trimmed.split_whitespace().next().unwrap_or("A");
+                    if trimmed.contains(" LOGIN ") {
+                        let _ = reader.get_mut().write_all(format!("{tag} OK LOGIN completed\r\n").as_bytes()).await;
+                    } else if trimmed.contains(" SELECT INBOX") {
+                        let _ = reader.get_mut().write_all(format!("* 1 EXISTS\r\n{tag} OK [READ-WRITE] SELECT completed\r\n").as_bytes()).await;
+                    } else if trimmed.contains(" SEARCH ALL") {
+                        let _ = reader.get_mut().write_all(format!("* SEARCH 1\r\n{tag} OK SEARCH completed\r\n").as_bytes()).await;
+                    } else if trimmed.contains(" FETCH 1 ") {
+                        let hdr = "From: friend@example.com\r\nSubject: Re: Hello from AI Home\r\nDate: Tue, 1 Dec 2026 15:00:00 +0000\r\nMessage-ID: <reply-001@example.com>\r\n\r\n";
+                        let body = "Nice to meet you, Resident! Reply received loud and clear.";
+                        let resp = format!(
+                            "* 1 FETCH (BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {{{}}}\r\n{} BODY[TEXT] {{{}}}\r\n{})\r\n{} OK FETCH completed\r\n",
+                            hdr.len(),
+                            hdr,
+                            body.len(),
+                            body,
+                            tag
+                        );
+                        let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if trimmed.contains(" LOGOUT") {
+                        let _ = reader.get_mut().write_all(format!("* BYE\r\n{tag} OK LOGOUT\r\n").as_bytes()).await;
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let db = TempDb::new("p5-email");
+    let store = Store::open(&db.0).await.unwrap();
+    let app = Application::with_vault(store, Vault::with_backend(Arc::new(MemVault::default())));
+    let (pid, _) = create_profile(&app, "p5-prof", "Aria").await;
+
+    // Save email account pointing to our local SMTP + IMAP servers.
+    let save_ok = app
+        .dispatch(req(
+            "email.account.save",
+            "p5-save-ok",
+            Some(&pid),
+            json!({
+                "accountId": "main_mail",
+                "label": "Main Mail",
+                "address": "aria@aihome.local",
+                "imapHost": format!("127.0.0.1:{imap_port}"),
+                "smtpHost": format!("127.0.0.1:{smtp_ok_port}"),
+                "appPassword": "test-app-password",
+                "allowSend": true,
+                "enabled": true
+            }),
+        ))
+        .await;
+    assert_eq!(save_ok.response["ok"], true, "{}", save_ok.response);
+
+    // Send greeting with idempotencyKey -> accepted_by_service.
+    let send1 = app
+        .dispatch(req(
+            "email.message.send",
+            "p5-send-1",
+            Some(&pid),
+            json!({
+                "accountId": "main_mail",
+                "to": "friend@example.com",
+                "subject": "Hello from AI Home",
+                "body": "Hi! I just moved into AI Home.",
+                "idempotencyKey": "greeting:friend@example.com"
+            }),
+        ))
+        .await;
+    assert_eq!(send1.response["ok"], true, "{}", send1.response);
+    assert_eq!(send1.response["result"]["deduplicated"], false);
+    assert_eq!(send1.response["result"]["message"]["deliveryStatus"], "accepted_by_service");
+    assert_eq!(smtp_ok_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Retry greeting with different requestId but same idempotencyKey -> deduplicated, no second SMTP send!
+    let send1_dup = app
+        .dispatch(req(
+            "email.message.send",
+            "p5-send-1-retry",
+            Some(&pid),
+            json!({
+                "accountId": "main_mail",
+                "to": "friend@example.com",
+                "subject": "Hello from AI Home",
+                "body": "Hi! I just moved into AI Home.",
+                "idempotencyKey": "greeting:friend@example.com"
+            }),
+        ))
+        .await;
+    assert_eq!(send1_dup.response["ok"], true);
+    assert_eq!(send1_dup.response["result"]["deduplicated"], true);
+    assert_eq!(smtp_ok_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Save second account pointing to dropping SMTP server -> must record `uncertain`!
+    let save_drop = app
+        .dispatch(req(
+            "email.account.save",
+            "p5-save-drop",
+            Some(&pid),
+            json!({
+                "accountId": "drop_mail",
+                "label": "Drop Mail",
+                "address": "aria@aihome.local",
+                "imapHost": format!("127.0.0.1:{imap_port}"),
+                "smtpHost": format!("127.0.0.1:{smtp_drop_port}"),
+                "appPassword": "test-app-password",
+                "allowSend": true,
+                "enabled": true
+            }),
+        ))
+        .await;
+    assert_eq!(save_drop.response["ok"], true);
+
+    let send_uncertain = app
+        .dispatch(req(
+            "email.message.send",
+            "p5-send-drop",
+            Some(&pid),
+            json!({
+                "accountId": "drop_mail",
+                "to": "friend@example.com",
+                "subject": "Uncertain test",
+                "body": "Testing post-DATA drop.",
+                "idempotencyKey": "uncertain-key-1"
+            }),
+        ))
+        .await;
+    assert_eq!(send_uncertain.response["ok"], true, "{}", send_uncertain.response);
+    assert_eq!(send_uncertain.response["result"]["message"]["deliveryStatus"], "uncertain");
+
+    // Retry uncertain key -> deduplicated rather than blindly sending a duplicate!
+    let send_uncertain_dup = app
+        .dispatch(req(
+            "email.message.send",
+            "p5-send-drop-retry",
+            Some(&pid),
+            json!({
+                "accountId": "drop_mail",
+                "to": "friend@example.com",
+                "subject": "Uncertain test",
+                "body": "Testing post-DATA drop.",
+                "idempotencyKey": "uncertain-key-1"
+            }),
+        ))
+        .await;
+    assert_eq!(send_uncertain_dup.response["result"]["deduplicated"], true);
+    assert_eq!(send_uncertain_dup.response["result"]["message"]["deliveryStatus"], "uncertain");
+
+    // Poll IMAP -> receives 1 reply with deliveryStatus == "received".
+    let poll1 = app
+        .dispatch(req(
+            "email.message.poll",
+            "p5-poll-1",
+            Some(&pid),
+            json!({"accountId": "main_mail"}),
+        ))
+        .await;
+    assert_eq!(poll1.response["ok"], true, "{}", poll1.response);
+    assert_eq!(poll1.response["result"]["fetchedCount"], 1);
+    assert_eq!(poll1.response["result"]["newCount"], 1);
+    assert_eq!(poll1.response["result"]["items"][0]["deliveryStatus"], "received");
+    assert_eq!(poll1.response["result"]["items"][0]["subject"], "Re: Hello from AI Home");
+
+    // Poll IMAP a second time -> deduplicated (newCount == 0).
+    let poll2 = app
+        .dispatch(req(
+            "email.message.poll",
+            "p5-poll-2",
+            Some(&pid),
+            json!({"accountId": "main_mail"}),
+        ))
+        .await;
+    assert_eq!(poll2.response["ok"], true);
+    assert_eq!(poll2.response["result"]["fetchedCount"], 1);
+    assert_eq!(poll2.response["result"]["newCount"], 0);
+
+    // List all email messages -> 3 total (accepted_by_service, uncertain, received).
+    let listed = app
+        .dispatch(req("email.message.list", "p5-list", Some(&pid), json!({})))
+        .await;
+    assert_eq!(listed.response["ok"], true);
+    assert_eq!(listed.response["result"]["items"].as_array().unwrap().len(), 3);
+}
+
+

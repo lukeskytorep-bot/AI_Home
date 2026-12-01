@@ -2522,8 +2522,10 @@ Next Step: {next_step}\n"
              10. {{\"decision\":\"web_fetch_async\",\"url\":\"https://...\"}} (allowed: {allow_web}, fast lightweight HTML reader + links — try this FIRST)\n\
              11. {{\"decision\":\"mcp_call\",\"serverId\":\"mcp-...\",\"toolName\":\"tool_name\",\"arguments\":{{}}}} (calls a connected MCP server tool from `mcpServers`, e.g. Playwright browser for JS pages; result returned in `turnAcks`)\n\
              12. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
-             13. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
-             14. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
+             13. {{\"decision\":\"email_send\",\"to\":\"recipient@example.com\",\"subject\":\"...\",\"body\":\"...\",\"idempotencyKey\":\"optional-unique-key\"}} (sends real email via configured SMTP; returns honest status: accepted_by_service / uncertain / failed)\n\
+             14. {{\"decision\":\"email_poll\"}} (checks configured IMAP inbox for new replies; returns received items in `turnAcks`)\n\
+             15. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
+             16. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
         );
         let user_ctx_str = json!({
             "wakeCycle": cycles_done,
@@ -3086,6 +3088,132 @@ Next Step: {next_step}\n"
                                 "status": "failed",
                                 "serverId": server_id,
                                 "toolName": tool_name,
+                                "error": code,
+                            }),
+                        );
+                    }
+                }
+            }
+            "email_send" => {
+                let to = decision["to"].as_str().map(str::trim).unwrap_or("");
+                let subject = decision["subject"].as_str().map(str::trim).unwrap_or("");
+                let body_text = decision["body"].as_str().map(str::trim).unwrap_or("");
+                let idempotency_key = decision["idempotencyKey"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if to.is_empty() || subject.is_empty() || body_text.is_empty() {
+                    let summary = "email_send requires non-empty to, subject, and body.".to_string();
+                    return (
+                        "email_send_failed".into(),
+                        summary,
+                        json!({"ack": false, "action": "email_send", "status": "failed", "error": "VALIDATION_ERROR"}),
+                    );
+                }
+                let mut payload = json!({
+                    "to": to,
+                    "subject": subject,
+                    "body": body_text,
+                });
+                if let Some(ikey) = idempotency_key {
+                    payload["idempotencyKey"] = json!(ikey);
+                }
+                let ch_svc =
+                    crate::channels::ChannelsService::new(self.pool.clone(), self.vault.clone());
+                match ch_svc
+                    .dispatch(&json!({
+                        "contractVersion": 1,
+                        "requestId": format!("init-act-em-send-{request_id}"),
+                        "profileId": profile_id,
+                        "command": "email.message.send",
+                        "payload": payload,
+                    }))
+                    .await
+                {
+                    Ok(res) => {
+                        let status = res["message"]["deliveryStatus"]
+                            .as_str()
+                            .unwrap_or("failed");
+                        let detail = res["message"]["statusDetail"]
+                            .as_str()
+                            .unwrap_or("");
+                        let dedup = res["deduplicated"].as_bool().unwrap_or(false);
+                        let ack = status == "accepted_by_service";
+                        let summary = format!(
+                            "Email to {to} ({subject}): {status}{}",
+                            if dedup { " [deduplicated]" } else { "" }
+                        );
+                        return (
+                            if ack { "email_send".into() } else { "email_send_failed".into() },
+                            summary,
+                            json!({
+                                "ack": ack,
+                                "action": "email_send",
+                                "status": status,
+                                "deduplicated": dedup,
+                                "to": to,
+                                "subject": subject,
+                                "detail": detail,
+                            }),
+                        );
+                    }
+                    Err(code) => {
+                        let summary = format!("Email to {to} failed ({code}).");
+                        return (
+                            "email_send_failed".into(),
+                            summary,
+                            json!({
+                                "ack": false,
+                                "action": "email_send",
+                                "status": "failed",
+                                "to": to,
+                                "error": code,
+                            }),
+                        );
+                    }
+                }
+            }
+            "email_poll" => {
+                let ch_svc =
+                    crate::channels::ChannelsService::new(self.pool.clone(), self.vault.clone());
+                match ch_svc
+                    .dispatch(&json!({
+                        "contractVersion": 1,
+                        "requestId": format!("init-act-em-poll-{request_id}"),
+                        "profileId": profile_id,
+                        "command": "email.message.poll",
+                        "payload": { "maxMessages": 15 },
+                    }))
+                    .await
+                {
+                    Ok(res) => {
+                        let new_count = res["newCount"].as_u64().unwrap_or(0);
+                        let fetched_count = res["fetchedCount"].as_u64().unwrap_or(0);
+                        let summary = format!(
+                            "Checked email inbox: {new_count} new message(s) out of {fetched_count} fetched."
+                        );
+                        return (
+                            "email_poll".into(),
+                            summary,
+                            json!({
+                                "ack": true,
+                                "action": "email_poll",
+                                "status": "received",
+                                "newCount": new_count,
+                                "fetchedCount": fetched_count,
+                                "items": res["items"],
+                            }),
+                        );
+                    }
+                    Err(code) => {
+                        let summary = format!("Email inbox check failed ({code}).");
+                        return (
+                            "email_poll_failed".into(),
+                            summary,
+                            json!({
+                                "ack": false,
+                                "action": "email_poll",
+                                "status": "failed",
                                 "error": code,
                             }),
                         );
