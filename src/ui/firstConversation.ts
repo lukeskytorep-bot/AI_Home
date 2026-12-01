@@ -389,19 +389,29 @@ export async function firstConversation(
     }
   }
 
-  // Paczka 2 (Kartka 2): Save chosen external channel configuration (Email) & first contact without blocking transport test.
+  // Paczka 2/5 (Kartka 2): Save chosen external channel configuration (Email) & first contact without blocking transport test.
   if (draft.contactSenderEmail?.trim()) {
     try {
-      await client.call('email.account.save', {
+      const smtpRaw = draft.contactSmtpHost?.trim() || 'smtp.example.com';
+      const imapRaw = draft.contactImapHost?.trim() || 'imap.example.com';
+      const smtpHost = smtpRaw.includes(':')
+        ? smtpRaw
+        : (draft.contactSmtpPort ? `${smtpRaw}:${draft.contactSmtpPort}` : smtpRaw);
+      const imapHost = imapRaw.includes(':')
+        ? imapRaw
+        : (draft.contactImapPort ? `${imapRaw}:${draft.contactImapPort}` : imapRaw);
+      const emailPayload: Record<string, unknown> = {
         label: 'Primary Email',
-        emailAddress: draft.contactSenderEmail.trim(),
-        smtpHost: draft.contactSmtpHost?.trim() || 'smtp.example.com',
-        smtpPort: draft.contactSmtpPort || 587,
-        imapHost: draft.contactImapHost?.trim() || 'imap.example.com',
-        imapPort: draft.contactImapPort || 993,
-        username: draft.contactSenderEmail.trim(),
-        password: searchSecrets?.contactPassword || 'configured-later',
-      }, undefined, profileId, draft.id + ':email-account');
+        address: draft.contactSenderEmail.trim(),
+        imapHost,
+        smtpHost,
+        allowSend: true,
+        enabled: true,
+      };
+      if (searchSecrets?.contactPassword?.trim()) {
+        emailPayload.appPassword = searchSecrets.contactPassword.trim();
+      }
+      await client.call('email.account.save', emailPayload, undefined, profileId, draft.id + ':email-account');
     } catch {
       // Optional in standard-only mocks.
     }

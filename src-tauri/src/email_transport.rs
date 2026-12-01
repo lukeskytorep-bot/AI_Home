@@ -265,7 +265,7 @@ pub async fn smtp_send_real(
         }
     }
 
-    // AUTH LOGIN
+    // AUTH LOGIN with automatic RFC 4616 AUTH PLAIN fallback for broader SMTP compatibility.
     if let Err(e) = write_all_timed(reader.get_mut(), b"AUTH LOGIN\r\n").await {
         return SmtpOutcome::Failed(e);
     }
@@ -273,30 +273,49 @@ pub async fn smtp_send_real(
         Ok(r) => r,
         Err(e) => return SmtpOutcome::Failed(e),
     };
-    if code != 334 {
-        return SmtpOutcome::Failed(format!("SMTP AUTH LOGIN rejected ({code}): {msg}"));
-    }
-    let user_b64 = format!("{}\r\n", BASE64.encode(username.as_bytes()));
-    if let Err(e) = write_all_timed(reader.get_mut(), user_b64.as_bytes()).await {
-        return SmtpOutcome::Failed(e);
-    }
-    let (code, msg) = match read_smtp_reply(&mut reader).await {
-        Ok(r) => r,
-        Err(e) => return SmtpOutcome::Failed(e),
-    };
-    if code != 334 {
-        return SmtpOutcome::Failed(format!("SMTP username rejected ({code}): {msg}"));
-    }
-    let pass_b64 = format!("{}\r\n", BASE64.encode(password.as_bytes()));
-    if let Err(e) = write_all_timed(reader.get_mut(), pass_b64.as_bytes()).await {
-        return SmtpOutcome::Failed(e);
-    }
-    let (code, msg) = match read_smtp_reply(&mut reader).await {
-        Ok(r) => r,
-        Err(e) => return SmtpOutcome::Failed(e),
-    };
-    if code != 235 {
-        return SmtpOutcome::Failed(format!("SMTP authentication failed ({code}): {msg}"));
+    if code == 334 {
+        let user_b64 = format!("{}\r\n", BASE64.encode(username.as_bytes()));
+        if let Err(e) = write_all_timed(reader.get_mut(), user_b64.as_bytes()).await {
+            return SmtpOutcome::Failed(e);
+        }
+        let (code, msg) = match read_smtp_reply(&mut reader).await {
+            Ok(r) => r,
+            Err(e) => return SmtpOutcome::Failed(e),
+        };
+        if code != 334 {
+            return SmtpOutcome::Failed(format!("SMTP username rejected ({code}): {msg}"));
+        }
+        let pass_b64 = format!("{}\r\n", BASE64.encode(password.as_bytes()));
+        if let Err(e) = write_all_timed(reader.get_mut(), pass_b64.as_bytes()).await {
+            return SmtpOutcome::Failed(e);
+        }
+        let (code, msg) = match read_smtp_reply(&mut reader).await {
+            Ok(r) => r,
+            Err(e) => return SmtpOutcome::Failed(e),
+        };
+        if code != 235 {
+            return SmtpOutcome::Failed(format!("SMTP authentication failed ({code}): {msg}"));
+        }
+    } else {
+        // Fallback: AUTH PLAIN \0username\0password
+        let mut plain_raw = Vec::with_capacity(username.len() + password.len() + 2);
+        plain_raw.push(0);
+        plain_raw.extend_from_slice(username.as_bytes());
+        plain_raw.push(0);
+        plain_raw.extend_from_slice(password.as_bytes());
+        let plain_cmd = format!("AUTH PLAIN {}\r\n", BASE64.encode(&plain_raw));
+        if let Err(e) = write_all_timed(reader.get_mut(), plain_cmd.as_bytes()).await {
+            return SmtpOutcome::Failed(e);
+        }
+        let (plain_code, plain_msg) = match read_smtp_reply(&mut reader).await {
+            Ok(r) => r,
+            Err(e) => return SmtpOutcome::Failed(e),
+        };
+        if plain_code != 235 {
+            return SmtpOutcome::Failed(format!(
+                "SMTP authentication failed (LOGIN {code}: {msg}; PLAIN {plain_code}: {plain_msg})"
+            ));
+        }
     }
 
     // Envelope

@@ -204,12 +204,9 @@ impl Application {
             );
             return Ok(match channels.dispatch(r).await {
                 Ok(result) => {
-                    if command == "a2a.message.receive"
-                        || (command == "email.message.poll"
-                            && result["newCount"].as_u64().unwrap_or(0) > 0)
-                    {
+                    if command == "a2a.message.receive" {
                         if let Some(pid) = r["profileId"].as_str() {
-                            let from = r["payload"]["fromDid"].as_str().unwrap_or("peer");
+                            let from = r["payload"]["senderDid"].as_str().unwrap_or("peer");
                             let body = r["payload"]["body"].as_str().unwrap_or("New A2A message");
                             crate::session_handoff::SessionHandoffService::enqueue_system_event(
                                 &self.store.pool,
@@ -219,6 +216,30 @@ impl Application {
                                 from,
                                 &body.chars().take(200).collect::<String>(),
                                 json!({"fromDid": from}),
+                            )
+                            .await;
+                        }
+                    } else if command == "email.message.poll"
+                        && result["newCount"].as_u64().unwrap_or(0) > 0
+                    {
+                        if let Some(pid) = r["profileId"].as_str() {
+                            let new_count = result["newCount"].as_u64().unwrap_or(0);
+                            let first = result["items"].as_array().and_then(|a| a.first());
+                            let from = first
+                                .and_then(|m| m["peerAddress"].as_str())
+                                .unwrap_or("email");
+                            let subj = first
+                                .and_then(|m| m["subject"].as_str())
+                                .unwrap_or("New email");
+                            let summary = format!("New email ({new_count}): {subj}");
+                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
+                                &self.store.pool,
+                                Some(&self.wake_notify),
+                                pid,
+                                "email_message",
+                                from,
+                                &summary.chars().take(200).collect::<String>(),
+                                json!({"from": from, "newCount": new_count}),
                             )
                             .await;
                         }
