@@ -799,6 +799,47 @@ async fn ux11_goals_desk_read_and_active_advisor_mentor_flow() {
         .await
         .unwrap();
 
+    // Paczka 2: Without an explicit Advisor route, advisor.check.run MUST NOT fall back to Primary!
+    let adv_none = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-adv-none",
+            "profileId": pid,
+            "command": "advisor.check.run",
+            "payload": {"reason": "manual", "locale": "en"}
+        }))
+        .await;
+    assert_eq!(adv_none.response["ok"], true);
+    assert_eq!(adv_none.response["result"]["executed"], false);
+    assert_eq!(adv_none.response["result"]["decision"], "no_advisor_route");
+    assert_eq!(seen_bodies.lock().unwrap().len(), 0, "Advisor must never fall back to Primary!");
+
+    // Paczka 2: Assigning the exact SAME model as Primary on the same connection MUST be rejected!
+    let adv_same = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-adv-same",
+            "profileId": pid,
+            "command": "advisor.route.set",
+            "payload": {"connectionId": conn_id, "modelId": "mock-model"}
+        }))
+        .await;
+    assert_eq!(adv_same.response["ok"], false);
+    assert_eq!(adv_same.response["error"]["code"], "VALIDATION_ERROR");
+
+    // Assign a DISTINCT Advisor model sharing the same connection & key -> accepted!
+    let adv_set = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-u11-adv-set",
+            "profileId": pid,
+            "command": "advisor.route.set",
+            "payload": {"connectionId": conn_id, "modelId": "mock-advisor-model"}
+        }))
+        .await;
+    assert_eq!(adv_set.response["ok"], true, "advisor.route.set failed: {}", adv_set.response);
+    assert_eq!(adv_set.response["result"]["route"]["modelId"], "mock-advisor-model");
+
     // 1. Run Active Advisor review -> nudges Resident & enqueues `advisor_guidance` in Actor Inbox.
     let adv = app
         .dispatch(json!({

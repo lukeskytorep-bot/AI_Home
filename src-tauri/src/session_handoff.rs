@@ -39,6 +39,8 @@ pub fn supports(command: &str) -> bool {
             | "home.goals.upsert"
             | "advisor.log.list"
             | "advisor.check.run"
+            | "advisor.route.get"
+            | "advisor.route.set"
     )
 }
 
@@ -51,6 +53,7 @@ pub fn mutates(command: &str) -> bool {
             | "actor.event.enqueue"
             | "home.goals.upsert"
             | "advisor.check.run"
+            | "advisor.route.set"
     )
 }
 
@@ -107,6 +110,12 @@ pub fn cleanup_profile_disk_dirs(db_path: Option<&Path>, profile_id: &str) {
     }
     let _ = fs::remove_dir_all(base.join("home_desk").join(&safe_prof));
     let _ = fs::remove_dir_all(base.join("capsules").join(&safe_prof));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LlmRouteTarget {
+    Primary,
+    Advisor,
 }
 
 enum ProviderOutcome {
@@ -195,6 +204,11 @@ impl SessionHandoffService {
             "advisor.log.list" => self.list_advisor_log(profile_id).await,
             "advisor.check.run" => {
                 self.run_advisor_check(profile_id, request_id, payload)
+                    .await
+            }
+            "advisor.route.get" => self.get_advisor_route(profile_id).await,
+            "advisor.route.set" => {
+                self.set_advisor_route(profile_id, request_id, payload)
                     .await
             }
             _ => Err("UNKNOWN_COMMAND".into()),
@@ -612,6 +626,9 @@ Next Step: {next_step}\n"
             "lastDecision": prev_body.get("lastDecision").cloned().unwrap_or(Value::Null),
             "lastActionSummary": prev_body.get("lastActionSummary").cloned().unwrap_or(Value::Null),
             "cyclesCompleted": prev_body.get("cyclesCompleted").and_then(Value::as_u64).unwrap_or(0),
+            "advisorRoute": prev_body.get("advisorRoute").cloned().unwrap_or(Value::Null),
+            "lastAdvisorCheckDate": prev_body.get("lastAdvisorCheckDate").cloned().unwrap_or(Value::Null),
+            "advisorMorningHour": prev_body.get("advisorMorningHour").cloned().unwrap_or(json!(8)),
             "updatedAt": now.to_rfc3339(),
         });
 
@@ -1207,7 +1224,7 @@ Next Step: {next_step}\n"
         .to_string();
 
         let outcome = self
-            .call_profile_llm_json(profile_id, system_prompt, &digest)
+            .call_profile_llm_json(profile_id, LlmRouteTarget::Advisor, system_prompt, &digest)
             .await;
 
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -1341,8 +1358,12 @@ Next Step: {next_step}\n"
             ProviderOutcome::NoRouteConfigured => Ok(json!({
                 "profileId": profile_id,
                 "executed": false,
-                "decision": "no_route",
-                "assessment": "No primary model route configured; Advisor skipped.",
+                "decision": "no_advisor_route",
+                "assessment": if locale == "en" {
+                    "No separate Advisor model assigned; configure one in Settings (never falls back to Resident Primary)."
+                } else {
+                    "Brak przypisanego osobnego modelu Doradcy — skonfiguruj go w Ustawieniach (Doradca nie używa modelu Mieszkańca)."
+                },
                 "nudgedResident": false,
             })),
             ProviderOutcome::VaultUnavailable => Ok(json!({
@@ -1406,33 +1427,230 @@ Next Step: {next_step}\n"
         })
     }
 
-    async fn call_profile_llm_json(
-        &self,
-        profile_id: &str,
-        system_prompt: &str,
-        user_ctx_str: &str,
-    ) -> ProviderOutcome {
-        let route_str: Option<String> = sqlx::query_scalar(
-            "SELECT body FROM routes WHERE profile_id=? ORDER BY CASE WHEN json_extract(body, '$.role')='primary' THEN 0 ELSE 1 END, rowid DESC LIMIT 1",
+    async fn get_advisor_route(&self, profile_id: &str) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT body FROM profile_home_initiative WHERE profile_id=?",
         )
         .bind(profile_id)
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten();
-        let Some(route_raw) = route_str else {
-            return ProviderOutcome::NoRouteConfigured;
+        .map_err(storage)?;
+        let route = raw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|b| b.get("advisorRoute").cloned())
+            .filter(|v| v.is_object());
+        Ok(json!({
+            "profileId": profile_id,
+            "route": route,
+        }))
+    }
+
+    async fn set_advisor_route(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let connection_id = payload["connectionId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let model_id = payload["modelId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let fingerprint = sha256_hex(
+            json!(["advisor.route.set", profile_id, connection_id, model_id])
+                .to_string()
+                .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fingerprint).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+
+        let conn_raw: Option<String> = sqlx::query_scalar(
+            "SELECT body FROM connections WHERE profile_id=? AND id=?",
+        )
+        .bind(profile_id)
+        .bind(connection_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        let Some(conn_raw) = conn_raw else {
+            return Err("NOT_FOUND".into());
         };
-        let Ok(route) = serde_json::from_str::<Value>(&route_raw) else {
-            return ProviderOutcome::NoRouteConfigured;
+        let conn: Value =
+            serde_json::from_str(&conn_raw).map_err(|_| "STORAGE_ERROR".to_string())?;
+        let provider_kind = conn["providerKind"].as_str().unwrap_or("").to_string();
+        let adv_endpoint = conn["normalizedEndpoint"].as_str().unwrap_or("");
+
+        // Paczka 2 invariant: Advisor model MUST differ from Resident Primary model
+        // whenever they share a connection or the same provider+endpoint.
+        let primary_raw: Option<String> = sqlx::query_scalar(
+            "SELECT body FROM routes WHERE profile_id=? AND json_extract(body, '$.role')='primary' ORDER BY rowid DESC LIMIT 1",
+        )
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        if let Some(p_raw) = primary_raw {
+            if let Ok(p_route) = serde_json::from_str::<Value>(&p_raw) {
+                let p_conn_id = p_route["connectionId"].as_str().unwrap_or("");
+                let p_model = p_route["modelId"].as_str().unwrap_or("");
+                let mut same_provider = p_conn_id == connection_id;
+                if !same_provider && !p_conn_id.is_empty() {
+                    if let Ok(Some(pc_raw)) = sqlx::query_scalar::<_, String>(
+                        "SELECT body FROM connections WHERE profile_id=? AND id=?",
+                    )
+                    .bind(profile_id)
+                    .bind(p_conn_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    {
+                        if let Ok(pc) = serde_json::from_str::<Value>(&pc_raw) {
+                            same_provider = pc["providerKind"].as_str().unwrap_or("")
+                                == provider_kind
+                                && pc["normalizedEndpoint"].as_str().unwrap_or("")
+                                    == adv_endpoint;
+                        }
+                    }
+                }
+                if same_provider && p_model.eq_ignore_ascii_case(model_id) {
+                    return Err("VALIDATION_ERROR".into());
+                }
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let advisor_route = json!({
+            "connectionId": connection_id,
+            "modelId": model_id,
+            "providerKind": provider_kind,
+            "updatedAt": now,
+        });
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+        if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
+            tx.commit().await.map_err(storage)?;
+            return Ok(replayed);
+        }
+        let existing: Option<(i64, String)> = sqlx::query_as(
+            "SELECT revision, body FROM profile_home_initiative WHERE profile_id=?",
+        )
+        .bind(profile_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let (next_rev, mut body) = match existing {
+            Some((rev, raw)) => (
+                rev + 1,
+                serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),
+            ),
+            None => (
+                1,
+                json!({
+                    "schemaVersion": 1,
+                    "profileId": profile_id,
+                    "selfInitiativeEnabled": false,
+                    "preferredIntervalMinutes": 45,
+                    "allowWebExploration": true,
+                    "allowForumDiscovery": true,
+                    "allowBoardOutreach": true,
+                    "respectEnergyBudget": true,
+                    "cyclesCompleted": 0,
+                    "updatedAt": now,
+                }),
+            ),
         };
-        let Some(conn_id) = route["connectionId"].as_str() else {
-            return ProviderOutcome::NoRouteConfigured;
+        body["advisorRoute"] = advisor_route.clone();
+        body["updatedAt"] = json!(now);
+        sqlx::query(
+            "INSERT INTO profile_home_initiative(profile_id, revision, body) VALUES(?,?,?) \
+             ON CONFLICT(profile_id) DO UPDATE SET revision=excluded.revision, body=excluded.body",
+        )
+        .bind(profile_id)
+        .bind(next_rev)
+        .bind(body.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+
+        let result = json!({
+            "profileId": profile_id,
+            "route": advisor_route,
+        });
+        save_receipt_tx(&mut tx, request_id, &fingerprint, &result).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
+    }
+
+    async fn call_profile_llm_json(
+        &self,
+        profile_id: &str,
+        target: LlmRouteTarget,
+        system_prompt: &str,
+        user_ctx_str: &str,
+    ) -> ProviderOutcome {
+        let (conn_id, model_id, route_id, route_rev) = match target {
+            LlmRouteTarget::Primary => {
+                let route_str: Option<String> = sqlx::query_scalar(
+                    "SELECT body FROM routes WHERE profile_id=? AND json_extract(body, '$.role')='primary' ORDER BY rowid DESC LIMIT 1",
+                )
+                .bind(profile_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+                let Some(route_raw) = route_str else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let Ok(route) = serde_json::from_str::<Value>(&route_raw) else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let Some(cid) = route["connectionId"].as_str().map(ToString::to_string) else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let Some(mid) = route["modelId"].as_str().map(ToString::to_string) else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let rid = route["id"].as_str().unwrap_or("primary").to_string();
+                let rrev = route["revision"].as_u64().unwrap_or(1);
+                (cid, mid, rid, rrev)
+            }
+            LlmRouteTarget::Advisor => {
+                // Paczka 2: Advisor NEVER falls back to Primary!
+                let init_raw: Option<String> = sqlx::query_scalar(
+                    "SELECT body FROM profile_home_initiative WHERE profile_id=?",
+                )
+                .bind(profile_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+                let Some(adv_route) = init_raw
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|b| b.get("advisorRoute").cloned())
+                    .filter(|v| v.is_object())
+                else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let Some(cid) = adv_route["connectionId"].as_str().map(ToString::to_string) else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                let Some(mid) = adv_route["modelId"].as_str().map(ToString::to_string) else {
+                    return ProviderOutcome::NoRouteConfigured;
+                };
+                (cid, mid, "advisor-route".to_string(), 1u64)
+            }
         };
         let conn_str: Option<String> =
             sqlx::query_scalar("SELECT body FROM connections WHERE profile_id=? AND id=?")
                 .bind(profile_id)
-                .bind(conn_id)
+                .bind(&conn_id)
                 .fetch_optional(&self.pool)
                 .await
                 .ok()
@@ -1449,15 +1667,10 @@ Next Step: {next_step}\n"
         let Some(normalized_endpoint) = conn["normalizedEndpoint"].as_str().map(ToString::to_string) else {
             return ProviderOutcome::NoRouteConfigured;
         };
-        let Some(model_id) = route["modelId"].as_str().map(ToString::to_string) else {
-            return ProviderOutcome::NoRouteConfigured;
-        };
         let Some(cred_ref) = conn["credentialRef"].as_str().map(ToString::to_string) else {
             return ProviderOutcome::VaultUnavailable;
         };
         let cred_rev = conn["credentialRevision"].as_u64().unwrap_or(1);
-        let route_id = route["id"].as_str().unwrap_or("primary").to_string();
-        let route_rev = route["revision"].as_u64().unwrap_or(1);
 
         let vault_scope = ScopeStamp {
             profile_id: profile_id.to_string(),
@@ -2149,8 +2362,13 @@ Next Step: {next_step}\n"
         })
         .to_string();
 
-        self.call_profile_llm_json(profile_id, &system_prompt, &user_ctx_str)
-            .await
+        self.call_profile_llm_json(
+            profile_id,
+            LlmRouteTarget::Primary,
+            &system_prompt,
+            &user_ctx_str,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

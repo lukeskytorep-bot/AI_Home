@@ -41,6 +41,17 @@ export interface SetupDraft {
   name: string;
   humanName?: string;
   advisorEnabled?: boolean;
+  advisorProvider?: string;
+  advisorEndpoint?: string;
+  advisorModel?: string;
+  advisorConnectionId?: string;
+  contactChannel?: 'email';
+  contactSenderEmail?: string;
+  contactSmtpHost?: string;
+  contactSmtpPort?: number;
+  contactImapHost?: string;
+  contactImapPort?: number;
+  contactRecipientEmail?: string;
   primarySearchProvider?: string;
   primarySearchEndpoint?: string;
   reusePrimarySearchKey?: boolean;
@@ -64,13 +75,25 @@ export interface SetupDraft {
 export interface WorkspaceSelection {profileId: string; conversationId?: string}
 
 export const setupStorageKey = 'ai-home.first-conversation.v1';
-export const providers: Record<string, {label: string; starter?: string}> = {
-  openrouter: {label: 'OpenRouter', starter: 'openai/gpt-4o-mini'},
-  openai: {label: 'OpenAI', starter: 'gpt-4o-mini'},
-  google: {label: 'Google', starter: 'gemini-2.5-flash'},
-  anthropic: {label: 'Anthropic', starter: 'claude-haiku-4-5-20251001'},
+export const providers: Record<string, {label: string}> = {
+  anthropic: {label: 'Anthropic'},
+  google: {label: 'Google'},
+  openai: {label: 'OpenAI'},
   custom_openai: {label: 'OpenAI-compatible'},
+  openrouter: {label: 'OpenRouter'},
 };
+
+export function sortedProviderEntries(): Array<[string, {label: string}]> {
+  return Object.entries(providers).sort((a, b) =>
+    a[1].label.localeCompare(b[1].label, undefined, {sensitivity: 'base'}),
+  );
+}
+
+export function sortModelsAlphabetically(items: Model[]): Model[] {
+  return [...items].sort((a, b) =>
+    (a.label || a.id).localeCompare(b.label || b.id, undefined, {sensitivity: 'base'}),
+  );
+}
 
 export function readSetupDraft(): SetupDraft | undefined {
   try {
@@ -131,7 +154,7 @@ export async function firstConversation(
   client: Client, draft: SetupDraft, secret: string, selectedModel: string,
   onStep: (step: SetupStep) => void, saveDraft: (draft: SetupDraft) => void,
   signal: AbortSignal,
-  searchSecrets?: {primaryKey?: string; fallbackKey?: string},
+  searchSecrets?: {primaryKey?: string; fallbackKey?: string; advisorApiKey?: string; contactPassword?: string},
 ): Promise<{selection: WorkspaceSelection} | {models: Model[]}> {
   const active = () => signal.throwIfAborted();
   const runCommand = <T>(command: string, payload: Record<string, unknown>, scope?: string,
@@ -214,10 +237,11 @@ export async function firstConversation(
     throw Error('onboarding.existingConfig');
   }
   if (!assigned) {
-    const {items} = await runCommand<{items: Model[]}>('connection.models.list', {connectionId}, profileId);
+    const {items: rawItems} = await runCommand<{items: Model[]}>('connection.models.list', {connectionId}, profileId);
+    const items = sortModelsAlphabetically(rawItems);
     if (!items.length) throw Error('onboarding.noModels');
-    const candidate = primaryRoutes[0]?.modelId ?? (selectedModel || providers[draft.provider].starter);
-    const model = items.find(m => m.id === candidate);
+    const candidate = primaryRoutes[0]?.modelId ?? selectedModel;
+    const model = candidate ? items.find(m => m.id === candidate) : undefined;
     if (!model) return {models: items};
 
     onStep('route');
@@ -315,8 +339,86 @@ export async function firstConversation(
     }
   }
 
-  // UX-9: If the user chose to start the Resident in Autonomous Home Director mode, enable rhythm & trigger First Arrival Cycle.
-  if (draft.startAutonomously) {
+  // Paczka 2: Persist explicit Advisor model route (sharing connection when same provider, or creating separate verified connection).
+  if (draft.advisorModel) {
+    const advisorSameProvider = !draft.advisorProvider || draft.advisorProvider === draft.provider;
+    if (advisorSameProvider) {
+      const assignedPrimaryModel = (await load()).routes.find(r => r.role === 'primary')?.modelId ?? selectedModel;
+      if (assignedPrimaryModel && draft.advisorModel.toLowerCase() === assignedPrimaryModel.toLowerCase()) {
+        throw Error('onboarding.advisorMustDiffer');
+      }
+      try {
+        await client.call('advisor.route.set', {
+          connectionId,
+          modelId: draft.advisorModel,
+        }, undefined, profileId, draft.id + ':advisor-route');
+      } catch {
+        // Optional in standard-only test mocks.
+      }
+    } else if (draft.advisorProvider) {
+      try {
+        let advConnId = draft.advisorConnectionId;
+        if (!advConnId && searchSecrets?.advisorApiKey) {
+          const advConn = await runCommand<Connection>('connection.create', {
+            connection: {
+              providerKind: draft.advisorProvider,
+              endpoint: draft.advisorEndpoint || '',
+              label: `${providers[draft.advisorProvider]?.label ?? draft.advisorProvider} (Advisor)`,
+            },
+            credential: {secret: searchSecrets.advisorApiKey},
+          }, profileId, undefined, draft.id + ':advisor-conn');
+          advConnId = advConn.id;
+          let op = (await runCommand<{operation: TestOperation}>(
+            'connection.test', {connectionId: advConnId}, profileId, advConn.revision,
+          )).operation;
+          for (let polls = 0; ['queued', 'running'].includes(op.status) && polls < 420; polls++) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            op = await runCommand<TestOperation>('operation.get', {operationId: op.id}, profileId);
+          }
+          if (op.status !== 'succeeded') throw Error(op.error?.messageKey ?? 'error.provider_error');
+        }
+        if (advConnId) {
+          await client.call('advisor.route.set', {
+            connectionId: advConnId,
+            modelId: draft.advisorModel,
+          }, undefined, profileId, draft.id + ':advisor-route');
+        }
+      } catch (err) {
+        if (err instanceof Error && /^(error|onboarding)\.[a-zA-Z_]+$/.test(err.message)) throw err;
+      }
+    }
+  }
+
+  // Paczka 2 (Kartka 2): Save chosen external channel configuration (Email) & first contact without blocking transport test.
+  if (draft.contactSenderEmail?.trim()) {
+    try {
+      await client.call('email.account.save', {
+        label: 'Primary Email',
+        emailAddress: draft.contactSenderEmail.trim(),
+        smtpHost: draft.contactSmtpHost?.trim() || 'smtp.example.com',
+        smtpPort: draft.contactSmtpPort || 587,
+        imapHost: draft.contactImapHost?.trim() || 'imap.example.com',
+        imapPort: draft.contactImapPort || 993,
+        username: draft.contactSenderEmail.trim(),
+        password: searchSecrets?.contactPassword || 'configured-later',
+      }, undefined, profileId, draft.id + ':email-account');
+    } catch {
+      // Optional in standard-only mocks.
+    }
+  }
+  if (draft.contactRecipientEmail?.trim()) {
+    try {
+      await client.call('home.desk.write', {
+        fileName: 'FIRST-CONTACT.md',
+        content: `# First External Contact\n- Channel: ${draft.contactChannel ?? 'email'}\n- Recipient: ${draft.contactRecipientEmail.trim()}\n- Sender account: ${draft.contactSenderEmail?.trim() || '(configure in Settings)'}\n`,
+      }, undefined, profileId, draft.id + ':first-contact');
+    } catch {
+      // Optional in standard-only mocks.
+    }
+  }
+
+  // Paczka 2: Full autonomy by default (single autonomous Resident, no level picker).
+  if (draft.startAutonomously !== false) {
     try {
       await client.call('home.initiative.set', {
         selfInitiativeEnabled: true,

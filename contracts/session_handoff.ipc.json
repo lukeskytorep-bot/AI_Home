@@ -289,6 +289,45 @@
         "required": ["profileId", "executed", "decision", "assessment", "nudgedResident"],
         "additionalProperties": false
       }
+    },
+    "advisor.route.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "route": {"type": ["object", "null"]}
+        },
+        "required": ["profileId", "route"],
+        "additionalProperties": false
+      }
+    },
+    "advisor.route.set": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "connectionId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "modelId": {"type": "string", "minLength": 1, "maxLength": 256}
+        },
+        "required": ["connectionId", "modelId"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "route": {"type": "object"}
+        },
+        "required": ["profileId", "route"],
+        "additionalProperties": false
+      }
     }
   }
 }

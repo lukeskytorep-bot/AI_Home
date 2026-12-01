@@ -361,12 +361,8 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   const client = new Client(transport);
   await act(async () => root.render(<AutonomyAdvisorPanel client={client} locale="en" desktop initialProfileId="p1"/>));
 
-  const levelRadio = host.querySelector<HTMLInputElement>('input[value="autonomous_advisor"]')!;
-  await act(async () => { levelRadio.click(); });
-
-  const savePolBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save autonomy policy')!;
-  await act(async () => savePolBtn.click());
-  expect(requests.some(r => r.command === 'skills.autonomy.policy.set' && r.payload.autonomyLevel === 'autonomous_advisor')).toBe(true);
+  const pauseBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Pause agent work');
+  expect(pauseBtn).toBeTruthy();
 
   const saveBudBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Save energy budget')!;
   await act(async () => saveBudBtn.click());
@@ -430,8 +426,6 @@ it('submits a Skill to the Advisor in Autonomous + Advisor mode and pre-fills 1-
   const welcBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Welcome Prompt')!;
   await act(async () => welcBtn.click());
   expect(host.textContent).toContain('home.resident.rename');
-  const starterBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Starter Forum Skills')!;
-  await act(async () => starterBtn.click());
-  expect(requests.some(r => r.command === 'home.starter_skills.ensure')).toBe(true);
-  expect(host.textContent).toContain('Starter forum skills installed');
+  const starterBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Starter Forum Skills');
+  expect(starterBtn).toBeUndefined();
 });

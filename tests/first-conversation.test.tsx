@@ -93,7 +93,7 @@ function desktop({existing = false, legacyDraft = false, starter = true, losePro
           break;
         case 'connection.models.list':
           expect(connection.status).toBe('verified');
-          result = {items: starter ? [{id:route.modelId,label:'Starter'}] : [{id:'other',label:'Another model'}]}; break;
+          result = {items: starter ? [{id:'z-advisor',label:'Zeta Advisor'},{id:route.modelId,label:'Alpha Resident'}] : [{id:'z-advisor',label:'Zeta Advisor'},{id:'other',label:'Another model'}]}; break;
         case 'route.save':
           expect(hasRoute).toBe(false);
           expect(r.expectedRevision).toBe(profile.revision);
@@ -193,22 +193,66 @@ function button(name: string) {
 async function click(name: string) {await act(async () => button(name).click());}
 async function finishPoll() {await act(async () => {await vi.advanceTimersByTimeAsync(600);});}
 
-it('opens a send-ready first conversation from a clean install and keeps advanced panels in Settings', async () => {
-  const {transport, requests}=desktop();
+async function pickResidentAndAdvisor(residentModel: string, advisorModel: string) {
+  await act(async () => {
+    const selects = [...host.querySelectorAll<HTMLSelectElement>('form select')];
+    // selects: [0]=provider, [1]=resident model, [2]=advisor provider, [3]=advisor model
+    const resSel = selects[1];
+    resSel.value = residentModel;
+    resSel.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  await act(async () => {
+    const selects = [...host.querySelectorAll<HTMLSelectElement>('form select')];
+    const advSel = selects[3];
+    advSel.value = advisorModel;
+    advSel.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+}
+
+it('opens a send-ready first conversation via 2-page book wizard with alphabetical sorting, explicit Resident & Advisor models, and keeps advanced panels in Settings', async () => {
+  const {transport, requests} = desktop();
   await mount(transport);
-  expect(host.querySelector('.first-conversation')).not.toBeNull();
+  expect(host.querySelector('.first-conversation.book-page')).not.toBeNull();
   expect(host.querySelector('.connection-setup')).toBeNull();
-  expect(requests.map(r=>r.command)).not.toContain('connection.test');
-  await fill('.first-conversation input:not([type=password])','Ada');
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  expect(requests.map(r => r.command)).not.toContain('connection.test');
+
+  // Providers sorted alphabetically: Anthropic comes before OpenRouter
+  const provOptions = [...host.querySelector<HTMLSelectElement>('form select')!.querySelectorAll('option')].map(o => o.textContent);
+  expect(provOptions).toEqual([...provOptions].sort((a, b) => (a ?? '').localeCompare(b ?? '')));
+
+  await fill('.first-conversation input:not([type=password])', 'Ada');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   expect(localStorage.getItem(setupStorageKey)).not.toContain('test-key');
   await finishPoll();
+
+  // Paczka 2: NO silent starter model selection — user must explicitly pick Resident & Advisor models!
+  expect(requests.some(r => r.command === 'route.save')).toBe(false);
+  const modelLabels = [...host.querySelectorAll<HTMLSelectElement>('form select')[1].querySelectorAll('option')]
+    .slice(1)
+    .map(o => o.textContent);
+  expect(modelLabels).toEqual(['Alpha Resident', 'Zeta Advisor']);
+  expect(button('Next →').disabled).toBe(true);
+
+  await pickResidentAndAdvisor('openai/gpt-4o-mini', 'z-advisor');
+  expect(button('Next →').disabled).toBe(false);
+  await click('Next →');
+
+  // Page 2 (Outside contact) -> Back preserves data -> Next -> Launch Home
+  expect(host.textContent).toContain('Page 2 / 2');
+  await fill('input[type=email]', 'friend@example.com');
+  await click('← Back');
+  expect(host.textContent).toContain('Page 1 / 2');
+  await click('Next →');
+  await click('Launch Home');
+  await finishPoll();
+
   expect(host.querySelector('.first-conversation')).toBeNull();
   expect(localStorage.getItem(setupStorageKey)).toBeNull();
-  expect(requests.map(r=>r.command)).toContain('chat.settings.set');
-  expect(requests.filter(r=>r.command==='route.assign').map(r=>r.payload.role)).toEqual(['primary']);
-  await fill('.conversations textarea','Hello');
+  expect(requests.map(r => r.command)).toContain('chat.settings.set');
+  expect(requests.filter(r => r.command === 'route.assign').map(r => r.payload.role)).toEqual(['primary']);
+  await click('Live Chat');
+  await fill('.conversations textarea', 'Hello');
   expect(button('Send').disabled).toBe(false);
   await click('Send');
   await finishPoll();
@@ -220,122 +264,128 @@ it('opens a send-ready first conversation from a clean install and keeps advance
   expect(host.querySelector('.center[hidden] .chat-panel')).not.toBeNull();
 });
 
-it('reuses the profile and connection after a bad key and a restart, then asks for a model', async () => {
-  const {transport, requests}=desktop({starter:false});
+it('reuses the profile and connection after a bad key and a restart, then asks for explicit models', async () => {
+  const {transport, requests} = desktop({starter: false});
   await mount(transport);
-  await fill('.first-conversation input:not([type=password])','Ada');
-  await fill('input[type=password]','bad-key');
-  await click('Connect and start');
+  await fill('.first-conversation input:not([type=password])', 'Ada');
+  await fill('input[type=password]', 'bad-key');
+  await click('Connect & load models');
   await finishPoll();
   expect(host.querySelector('[role=alert]')?.textContent).toContain('Checking the provider connection');
   expect(host.querySelector<HTMLInputElement>('input[type=password]')?.value).toBe('bad-key');
   expect(localStorage.getItem(setupStorageKey)).not.toContain('bad-key');
   await restart(transport);
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await finishPoll();
-  expect(host.textContent).toContain('Choose a model');
-  expect(requests.some(r=>r.command==='route.save')).toBe(false);
-  await act(async()=>{
-    const model=[...host.querySelectorAll<HTMLSelectElement>('form select')].at(-1)!;
-    model.value='other';
-    model.dispatchEvent(new Event('change',{bubbles:true}));
-  });
-  await click('Connect and start');
-  for (const command of ['profile.create','connection.create','connection.credential.set','route.save','conversation.create']) {
-    expect(requests.filter(r=>r.command===command)).toHaveLength(1);
+  expect(requests.some(r => r.command === 'route.save')).toBe(false);
+  await pickResidentAndAdvisor('other', 'z-advisor');
+  await click('Next →');
+  await click('Launch Home');
+  for (const command of ['profile.create', 'connection.create', 'connection.credential.set', 'route.save', 'conversation.create']) {
+    expect(requests.filter(r => r.command === command)).toHaveLength(1);
   }
-  expect(requests.find(r=>r.command==='route.save')?.payload.route).toMatchObject({modelId:'other'});
+  expect(requests.find(r => r.command === 'route.save')?.payload.route).toMatchObject({modelId: 'other'});
   expect(host.querySelector('.conversations textarea')).not.toBeNull();
 });
 
 it('replays a lost profile or conversation response with the original request identity after reopening', async () => {
-  const {transport, requests}=desktop({loseProfileReceipt:true,loseConversationReceipt:true});
+  const {transport, requests} = desktop({loseProfileReceipt: true, loseConversationReceipt: true});
   await mount(transport);
-  await fill('.first-conversation input:not([type=password])','Ada');
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('.first-conversation input:not([type=password])', 'Ada');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await restart(transport);
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await finishPoll();
+  await pickResidentAndAdvisor('openai/gpt-4o-mini', 'z-advisor');
+  await click('Next →');
+  await click('Launch Home');
   await restart(transport);
-  await click('Connect and start');
-  for (const command of ['profile.create','conversation.create']) {
-    const attempts=requests.filter(r=>r.command===command);
+  await click('Connect & load models');
+  await finishPoll();
+  for (const command of ['profile.create', 'conversation.create']) {
+    const attempts = requests.filter(r => r.command === command);
     expect(attempts).toHaveLength(2);
     expect(attempts[0].requestId).toBe(attempts[1].requestId);
   }
-  expect(requests.filter(r=>r.command==='connection.create')).toHaveLength(1);
-  expect(requests.filter(r=>r.command==='memory.settings.set')).toHaveLength(1);
+  expect(requests.filter(r => r.command === 'connection.create')).toHaveLength(1);
+  expect(requests.filter(r => r.command === 'memory.settings.set')).toHaveLength(1);
   expect(host.querySelector('.conversations textarea')).not.toBeNull();
 });
 
 it('opens an existing ready Standard workspace without a wizard or configuration writes', async () => {
-  const {transport, requests}=desktop({existing:true});
+  const {transport, requests} = desktop({existing: true});
   await mount(transport);
   expect(host.querySelector('.first-conversation')).toBeNull();
   expect(host.querySelector('.conversations textarea')).not.toBeNull();
   expect(host.textContent).toContain('Existing agent');
-  expect(requests.map(r=>r.command).filter(c=>/\.(create|save|assign|set|test)$/.test(c))).toEqual([]);
+  expect(requests.map(r => r.command).filter(c => /\.(create|save|assign|set|test)$/.test(c))).toEqual([]);
 });
 
 async function choose(selector: string, value: string) {
   await act(async () => {
     const el = host.querySelector<HTMLSelectElement>(selector)!;
     el.value = value;
-    el.dispatchEvent(new Event('change',{bubbles:true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
   });
 }
 
 it('corrects a failed custom address after restart and retests the same connection with a rebound key', async () => {
-  const {transport, requests} = desktop({starter:false});
+  const {transport, requests} = desktop({starter: false});
   await mount(transport);
-  await fill('form input:not([type=password])','Ada');
-  await choose('form select','custom_openai');
-  await fill('input[type=url]','http://localhost:1234/v1');
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('form input:not([type=password])', 'Ada');
+  await choose('form select', 'custom_openai');
+  await fill('input[type=url]', 'http://localhost:1234/v1');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await finishPoll();
   expect(host.querySelector('[role=alert]')?.textContent).toContain('Checking the provider connection');
   await restart(transport);
   const endpoint = host.querySelector<HTMLInputElement>('input[type=url]')!;
   expect(endpoint.readOnly).toBe(false);
-  await fill('input[type=url]','http://localhost:4321/v1/');
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('input[type=url]', 'http://localhost:4321/v1/');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await finishPoll();
-  await choose('form label:last-of-type select','other');
-  await click('Connect and start');
-  expect(requests.find(r=>r.command==='connection.update')).toMatchObject({profileId:'p',expectedRevision:1,
-    payload:{connectionId:'c',connection:{endpoint:'http://localhost:4321/v1',providerKind:'custom_openai'}}});
-  expect(requests.find(r=>r.command==='connection.credential.set')?.expectedRevision).toBe(2);
-  expect(requests.filter(r=>r.command==='connection.test').map(r=>r.expectedRevision)).toEqual([1,3]);
-  for (const command of ['profile.create','connection.create','conversation.create']) {
-    expect(requests.filter(r=>r.command===command)).toHaveLength(1);
+  await pickResidentAndAdvisor('other', 'z-advisor');
+  await click('Next →');
+  await click('Launch Home');
+  expect(requests.find(r => r.command === 'connection.update')).toMatchObject({
+    profileId: 'p', expectedRevision: 1,
+    payload: {connectionId: 'c', connection: {endpoint: 'http://localhost:4321/v1', providerKind: 'custom_openai'}},
+  });
+  expect(requests.find(r => r.command === 'connection.credential.set')?.expectedRevision).toBe(2);
+  expect(requests.filter(r => r.command === 'connection.test').map(r => r.expectedRevision)).toEqual([1, 3]);
+  for (const command of ['profile.create', 'connection.create', 'conversation.create']) {
+    expect(requests.filter(r => r.command === command)).toHaveLength(1);
   }
   expect(host.querySelector('.conversations textarea')).not.toBeNull();
 });
 
 it('offers explicit Finish setup for a legacy draft and completes it without creating a replacement profile', async () => {
-  const {transport,requests}=desktop({legacyDraft:true});
+  const {transport, requests} = desktop({legacyDraft: true});
   await mount(transport);
   expect(host.querySelector('.first-conversation')).toBeNull();
-  expect(requests.some(r=>r.command==='connection.create')).toBe(false);
+  expect(requests.some(r => r.command === 'connection.create')).toBe(false);
   await click('Finish setup');
-  const name=host.querySelector<HTMLInputElement>('.first-conversation input:not([type=password])')!;
+  const name = host.querySelector<HTMLInputElement>('.first-conversation input:not([type=password])')!;
   expect(name.value).toBe('Existing agent');
   expect(name.readOnly).toBe(true);
-  await fill('input[type=password]','test-key');
-  await click('Connect and start');
+  await fill('input[type=password]', 'test-key');
+  await click('Connect & load models');
   await finishPoll();
-  expect(requests.some(r=>r.command==='profile.create')).toBe(false);
-  expect(requests.find(r=>r.command==='connection.create')?.profileId).toBe('p');
-  expect(requests.filter(r=>r.command==='conversation.create')).toHaveLength(1);
+  await pickResidentAndAdvisor('openai/gpt-4o-mini', 'z-advisor');
+  await click('Next →');
+  await click('Launch Home');
+  expect(requests.some(r => r.command === 'profile.create')).toBe(false);
+  expect(requests.find(r => r.command === 'connection.create')?.profileId).toBe('p');
+  expect(requests.filter(r => r.command === 'conversation.create')).toHaveLength(1);
   expect(host.querySelector('.conversations textarea')).not.toBeNull();
 });
 
-it('lets a legacy draft user return to the workspace via Back without writing changes', async () => {
+it('lets a legacy draft user return to the workspace via Cancel without writing changes', async () => {
   const {transport, requests} = desktop({legacyDraft: true});
   await mount(transport);
   await click('Finish setup');
@@ -354,18 +404,18 @@ it('rejects non-local HTTP, bare query/hash and control chars in custom endpoint
   await fill('input[type=password]', 'test-key');
   for (const bad of ['http://example.com/v1', 'https://example.com/v1?', 'https://example.com/v1#', 'https://example.com/v1\u0007']) {
     await fill('input[type=url]', bad);
-    await click('Connect and start');
+    await click('Connect & load models');
     expect(host.querySelector('[role=alert]')?.textContent).toContain('HTTPS');
   }
   expect(requests.some(r => r.command === 'profile.create' || r.command === 'connection.create')).toBe(false);
 });
 
-it('clears saved setup draft from localStorage when cancelling via Back after a failed connection test', async () => {
+it('clears saved setup draft from localStorage when cancelling after a failed connection test', async () => {
   const {transport} = desktop({legacyDraft: true});
   await mount(transport);
   await click('Finish setup');
   await fill('input[type=password]', 'bad-key');
-  await click('Connect and start');
+  await click('Connect & load models');
   await finishPoll();
   expect(localStorage.getItem(setupStorageKey)).not.toBeNull();
   await click('Back');
@@ -374,4 +424,5 @@ it('clears saved setup draft from localStorage when cancelling via Back after a 
   expect(host.querySelector('.first-conversation')).toBeNull();
   expect(host.querySelector('.conversations')).not.toBeNull();
 });
+
 

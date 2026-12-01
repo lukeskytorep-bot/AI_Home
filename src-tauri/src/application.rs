@@ -316,6 +316,8 @@ impl Application {
                 | "home.goals.upsert"
                 | "advisor.log.list"
                 | "advisor.check.run"
+                | "advisor.route.get"
+                | "advisor.route.set"
         ) {
             let sh = crate::session_handoff::SessionHandoffService::new(
                 self.store.pool.clone(),

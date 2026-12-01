@@ -108,4 +108,12 @@ input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0;accent-co
 .sense-preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:10px;margin-top:8px}
 .sense-preset-card{display:grid;gap:4px;text-align:left;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface);min-height:auto}
 .sense-preset-card:hover{border-color:var(--accent)}
-@media(max-width:700px){.settings-tabs{gap:6px}.settings-tab{flex:1 1 auto;text-align:center}.header-status-group{gap:8px}}
+.book-page{max-width:42rem;margin:0 auto;padding:28px 34px 26px 40px;border-radius:4px 14px 14px 4px;border:1px solid color-mix(in srgb,var(--border) 80%,#b89f74);background:color-mix(in srgb,var(--surface) 92%,#f6eedc);box-shadow:inset 18px 0 24px -18px rgba(72,52,24,.18),0 14px 36px -20px rgba(32,24,12,.28),4px 4px 0 -1px color-mix(in srgb,var(--surface) 88%,#e8dcc2),5px 5px 0 0 color-mix(in srgb,var(--border) 75%,#b89f74);position:relative}
+.book-page::before{content:"";position:absolute;top:14px;bottom:14px;left:14px;width:2px;background:linear-gradient(to bottom,transparent,color-mix(in srgb,var(--border) 65%,#b89f74),transparent);pointer-events:none}
+.book-page-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border-bottom:1px solid color-mix(in srgb,var(--border) 75%,#c7b28a);padding-bottom:10px;margin-bottom:14px}
+.book-folio{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.book-section{padding:12px 0;border-bottom:1px dashed color-mix(in srgb,var(--border) 60%,transparent);display:grid;gap:8px}
+.book-section:last-of-type{border-bottom:none}
+.book-info{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:6px;border-radius:50%;border:1px solid var(--border);font-size:11px;font-weight:600;color:var(--muted);cursor:help;vertical-align:middle}
+.book-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid color-mix(in srgb,var(--border) 75%,#c7b28a)}
+@media(max-width:700px){.settings-tabs{gap:6px}.settings-tab{flex:1 1 auto;text-align:center}.header-status-group{gap:8px}.book-page{padding:20px 18px 20px 24px}}

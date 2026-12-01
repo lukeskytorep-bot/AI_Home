@@ -1,8 +1,17 @@
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {t} from '../domain/packs';
 import type {Client} from '../ipc/client';
-import {firstConversation, readSetupDraft, providers, setupStorageKey,
-  type Model, type SetupDraft, type SetupStep, type WorkspaceSelection} from './firstConversation';
+import {
+  firstConversation,
+  readSetupDraft,
+  setupStorageKey,
+  sortedProviderEntries,
+  sortModelsAlphabetically,
+  type Model,
+  type SetupDraft,
+  type SetupStep,
+  type WorkspaceSelection,
+} from './firstConversation';
 import {SearchHelpModal, type WebSearchProvider} from './WebSearchPanel';
 
 export function FirstConversation({client, locale, initial, onOpen, onCancel, onResetDraft}: {
@@ -16,6 +25,9 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   const text = (key: string) => t(locale, key);
   const saved = useRef(initial);
   const task = useRef<AbortController | undefined>(undefined);
+  const [page, setPage] = useState<1 | 2>(1);
+
+  // Page 1 — Create Home
   const [name, setName] = useState(initial?.name ?? '');
   const [provider, setProvider] = useState(initial?.provider ?? 'openrouter');
   const [endpoint, setEndpoint] = useState(initial?.endpoint ?? '');
@@ -29,8 +41,13 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   const [checkedEndpoint, setCheckedEndpoint] = useState(initial?.endpoint ?? '');
   const password = useRef<HTMLInputElement>(null);
 
-  // UX-6 / UX-9: Web search (Primary + Fallback with automatic key reuse & masked inputs),
-  // Advisor toggle, human name, optional D/W/M energy budget, and Autonomous Home Director start.
+  // Mandatory Advisor (separate model; shares connection & key when same provider)
+  const [advisorProvider, setAdvisorProvider] = useState(initial?.advisorProvider ?? (initial?.provider ?? 'openrouter'));
+  const [advisorEndpoint, setAdvisorEndpoint] = useState(initial?.advisorEndpoint ?? '');
+  const [advisorApiKey, setAdvisorApiKey] = useState('');
+  const [advisorModel, setAdvisorModel] = useState(initial?.advisorModel ?? '');
+
+  // Web search (keeps existing working integration + key reuse)
   const defaultSearchForProvider = (prov: string, ep: string): WebSearchProvider => {
     if (prov === 'google') return 'google_grounding';
     if (prov === 'openrouter') return 'openrouter_search';
@@ -48,17 +65,19 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   const [fallbackSearchKey, setFallbackSearchKey] = useState('');
   const [showSearchHelp, setShowSearchHelp] = useState(false);
 
-  const [startAutonomously, setStartAutonomously] = useState(initial?.startAutonomously ?? false);
   const [preferredIntervalMinutes, setPreferredIntervalMinutes] = useState(String(initial?.preferredIntervalMinutes ?? 45));
-
   const [humanName, setHumanName] = useState(initial?.humanName ?? '');
-  const [advisorEnabled, setAdvisorEnabled] = useState(initial?.advisorEnabled ?? true);
   const [dailyTokenLimit, setDailyTokenLimit] = useState(String(initial?.dailyTokenLimit ?? 0));
   const [weeklyTokenLimit, setWeeklyTokenLimit] = useState(String(initial?.weeklyTokenLimit ?? 0));
   const [monthlyTokenLimit, setMonthlyTokenLimit] = useState(String(initial?.monthlyTokenLimit ?? 0));
-  const [dailyUsdCentsLimit, setDailyUsdCentsLimit] = useState(String(initial?.dailyUsdCentsLimit ?? 0));
-  const [weeklyUsdCentsLimit, setWeeklyUsdCentsLimit] = useState(String(initial?.weeklyUsdCentsLimit ?? 0));
-  const [monthlyUsdCentsLimit, setMonthlyUsdCentsLimit] = useState(String(initial?.monthlyUsdCentsLimit ?? 0));
+
+  // Page 2 — Outside contact (saved without blocking transport test)
+  const [contactChannel, setContactChannel] = useState<'email'>(initial?.contactChannel ?? 'email');
+  const [contactSenderEmail, setContactSenderEmail] = useState(initial?.contactSenderEmail ?? '');
+  const [contactRecipientEmail, setContactRecipientEmail] = useState(initial?.contactRecipientEmail ?? '');
+  const [contactPassword, setContactPassword] = useState('');
+  const [contactSmtpHost, setContactSmtpHost] = useState(initial?.contactSmtpHost ?? '');
+  const [contactImapHost, setContactImapHost] = useState(initial?.contactImapHost ?? '');
 
   useEffect(() => () => {
     task.current?.abort();
@@ -66,11 +85,18 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
     if (password.current) password.current.value = '';
   }, [client]);
 
-  const filteredModels = models
-    ? models.filter(m => {
+  const providerList = sortedProviderEntries();
+  const sortedModels = models ? sortModelsAlphabetically(models) : undefined;
+  const filteredModels = sortedModels
+    ? sortedModels.filter(m => {
         const q = modelFilter.trim().toLowerCase();
         return !q || m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
       })
+    : undefined;
+
+  const advisorSameProvider = advisorProvider === provider;
+  const advisorModelOptions = advisorSameProvider && sortedModels
+    ? sortedModels.filter(m => !model || m.id !== model)
     : undefined;
 
   const canReusePrimaryKey =
@@ -97,49 +123,90 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
           await client.call('profile.archive', {}, snap.result.profile.revision, targetId);
         }
       } catch {
-        // If archiving fails, still clear local UI draft so the user is never trapped.
+        // Still clear local draft so user is never trapped.
       }
     }
     localStorage.removeItem(setupStorageKey);
     if (password.current) password.current.value = '';
     saved.current = undefined;
     setStarted(false);
+    setPage(1);
     setName('');
     setProvider('openrouter');
+    setAdvisorProvider('openrouter');
     setEndpoint('');
     setModels(undefined);
     setModel('');
+    setAdvisorModel('');
     setModelFilter('');
     setFailedStep(undefined);
     onResetDraft?.();
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (task.current || !name.trim() || !primarySearchReady || (models && !model)) return;
+  function validateCustomEndpoint(rawEp: string): string | null {
+    try {
+      if (/[\u0000-\u001f\u007f]/.test(rawEp)) return null;
+      const parsed = new URL(rawEp.trim());
+      const localHttp = parsed.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+      if ((parsed.protocol !== 'https:' && !localHttp) || parsed.username ||
+          parsed.password || parsed.search || parsed.hash ||
+          parsed.href.includes('?') || parsed.href.includes('#') || parsed.port === '0') return null;
+      return parsed.href.replace(/\/+$/, '');
+    } catch {
+      return null;
+    }
+  }
+
+  function buildDraft(url: string): SetupDraft {
+    const baseDraft = saved.current ? {...saved.current, provider, endpoint: url} : {
+      id: crypto.randomUUID(),
+      name: name.trim(),
+      provider,
+      endpoint: url,
+      language: locale === 'pl' ? 'pl' as const : 'en' as const,
+    };
+    return {
+      ...baseDraft,
+      name: name.trim(),
+      humanName: humanName.trim() || undefined,
+      advisorEnabled: true,
+      advisorProvider,
+      advisorEndpoint: advisorProvider === 'custom_openai' ? advisorEndpoint.trim() : undefined,
+      advisorModel: advisorModel.trim() || undefined,
+      contactChannel,
+      contactSenderEmail: contactSenderEmail.trim() || undefined,
+      contactRecipientEmail: contactRecipientEmail.trim() || undefined,
+      contactSmtpHost: contactSmtpHost.trim() || undefined,
+      contactImapHost: contactImapHost.trim() || undefined,
+      primarySearchProvider: searchTouched ? primarySearchProvider : undefined,
+      reusePrimarySearchKey: searchTouched && canReusePrimaryKey && !primarySearchKey.trim() ? true : undefined,
+      fallbackSearchProvider,
+      reuseFallbackSearchKey: canReuseFallbackKey && !fallbackSearchKey.trim() ? true : undefined,
+      startAutonomously: true,
+      preferredIntervalMinutes: Number.parseInt(preferredIntervalMinutes, 10) || 45,
+      dailyTokenLimit: Number.parseInt(dailyTokenLimit, 10) || 0,
+      weeklyTokenLimit: Number.parseInt(weeklyTokenLimit, 10) || 0,
+      monthlyTokenLimit: Number.parseInt(monthlyTokenLimit, 10) || 0,
+    };
+  }
+
+  async function loadProviderModels() {
+    if (task.current || !name.trim()) return;
     setError('');
     setFailedStep(undefined);
     if (new TextEncoder().encode(name.trim()).length > 256) {
       setError('onboarding.nameLength');
       return;
     }
-    let currentStep: SetupStep | undefined;
     let url = '';
     if (provider === 'custom_openai') {
-      try {
-        if (/[\u0000-\u001f\u007f]/.test(endpoint)) throw Error();
-        const raw = endpoint.trim();
-        const parsed = new URL(raw);
-        const localHttp = parsed.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-        if ((parsed.protocol !== 'https:' && !localHttp) || parsed.username ||
-            parsed.password || parsed.search || parsed.hash ||
-            parsed.href.includes('?') || parsed.href.includes('#') || parsed.port === '0') throw Error();
-        url = parsed.href.replace(/\/+$/, '');
-      } catch {
+      const validUrl = validateCustomEndpoint(endpoint);
+      if (!validUrl) {
         setError('onboarding.endpointError');
         return;
       }
+      url = validUrl;
     }
     const secret = password.current?.value ?? '';
     if ((!started && !initial?.existingConnectionId) && !secret) {
@@ -148,64 +215,33 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
     }
     const controller = new AbortController();
     task.current = controller;
-    const saveDraft = (draft: SetupDraft) => {
-      localStorage.setItem(setupStorageKey, JSON.stringify(draft));
-      saved.current = draft;
+    let currentStep: SetupStep | undefined;
+    const saveDraft = (d: SetupDraft) => {
+      localStorage.setItem(setupStorageKey, JSON.stringify(d));
+      saved.current = d;
       setStarted(true);
     };
     try {
-      const baseDraft = saved.current ? {...saved.current, provider, endpoint: url} : {
-        id: crypto.randomUUID(),
-        name: name.trim(),
-        provider,
-        endpoint: url,
-        language: locale === 'pl' ? 'pl' as const : 'en' as const,
-      };
-      const draft: SetupDraft = {
-        ...baseDraft,
-        humanName: humanName.trim() || undefined,
-        advisorEnabled,
-        primarySearchProvider: searchTouched ? primarySearchProvider : undefined,
-        reusePrimarySearchKey: searchTouched && canReusePrimaryKey && !primarySearchKey.trim() ? true : undefined,
-        fallbackSearchProvider,
-        reuseFallbackSearchKey: canReuseFallbackKey && !fallbackSearchKey.trim() ? true : undefined,
-        startAutonomously: startAutonomously || undefined,
-        preferredIntervalMinutes: startAutonomously ? (Number.parseInt(preferredIntervalMinutes, 10) || 45) : undefined,
-        dailyTokenLimit: Number.parseInt(dailyTokenLimit, 10) || 0,
-        weeklyTokenLimit: Number.parseInt(weeklyTokenLimit, 10) || 0,
-        monthlyTokenLimit: Number.parseInt(monthlyTokenLimit, 10) || 0,
-        dailyUsdCentsLimit: Number.parseInt(dailyUsdCentsLimit, 10) || 0,
-        weeklyUsdCentsLimit: Number.parseInt(weeklyUsdCentsLimit, 10) || 0,
-        monthlyUsdCentsLimit: Number.parseInt(monthlyUsdCentsLimit, 10) || 0,
-      };
+      const draft = buildDraft(url);
       saveDraft(draft);
+      // Calling with empty selectedModel verifies the connection and returns alphabetically sorted models.
       const result = await firstConversation(
-        client,
-        draft,
-        secret,
-        model,
-        next => {
-          currentStep = next;
-          setStep(next);
-        },
+        client, draft, secret, '',
+        next => { currentStep = next; setStep(next); },
         saveDraft,
         controller.signal,
-        {
-          primaryKey: primarySearchKey.trim() || undefined,
-          fallbackKey: fallbackSearchKey.trim() || undefined,
-        },
       );
       if (password.current) password.current.value = '';
-      setPrimarySearchKey('');
-      setFallbackSearchKey('');
       setCheckedEndpoint(url);
       if ('models' in result) {
         setModels(result.models);
         setModelFilter('');
         setModel('');
+        setAdvisorModel('');
       } else {
+        // Existing profile already had a primary route assigned.
         localStorage.removeItem(setupStorageKey);
-        onOpen(result.selection, startAutonomously);
+        onOpen(result.selection, true);
       }
     } catch (e) {
       if (!controller.signal.aborted) {
@@ -221,114 +257,263 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
     }
   }
 
-  const activeStep = models ? 2 : 1;
+  function goToPage2() {
+    setError('');
+    if (!name.trim()) return;
+    if (!models || !model) {
+      setError('onboarding.selectModelPrompt');
+      return;
+    }
+    if (!advisorModel.trim()) {
+      setError('onboarding.advisorModelRequired');
+      return;
+    }
+    if (advisorSameProvider && advisorModel.trim().toLowerCase() === model.trim().toLowerCase()) {
+      setError('onboarding.advisorMustDiffer');
+      return;
+    }
+    if (!advisorSameProvider && !advisorApiKey.trim()) {
+      setError('onboarding.keyRequired');
+      return;
+    }
+    if (!primarySearchReady) {
+      setError('onboarding.keyRequired');
+      return;
+    }
+    setPage(2);
+  }
 
-  return <section className="setup first-conversation" aria-labelledby="first-conversation-title">
-    <ol className="wizard-steps" aria-label="Setup steps">
-      <li className={activeStep === 1 ? 'active' : 'done'}>{text('onboarding.step1')}</li>
-      <li className={activeStep === 2 ? 'active' : undefined}>{text('onboarding.step2')}</li>
-      <li>{text('onboarding.step3')}</li>
-    </ol>
-    <h1 id="first-conversation-title">{text('onboarding.title')}</h1>
-    <p className="muted">{text('onboarding.body')}</p>
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (page === 1) {
+      if (!models) {
+        await loadProviderModels();
+      } else {
+        goToPage2();
+      }
+      return;
+    }
+    if (task.current || !name.trim() || !model || !advisorModel.trim()) return;
+    setError('');
+    setFailedStep(undefined);
+    let url = '';
+    if (provider === 'custom_openai') {
+      const validUrl = validateCustomEndpoint(endpoint);
+      if (!validUrl) {
+        setError('onboarding.endpointError');
+        return;
+      }
+      url = validUrl;
+    }
+    const controller = new AbortController();
+    task.current = controller;
+    let currentStep: SetupStep | undefined;
+    const saveDraft = (d: SetupDraft) => {
+      localStorage.setItem(setupStorageKey, JSON.stringify(d));
+      saved.current = d;
+      setStarted(true);
+    };
+    try {
+      const draft = buildDraft(url);
+      saveDraft(draft);
+      const result = await firstConversation(
+        client,
+        draft,
+        password.current?.value ?? '',
+        model,
+        next => { currentStep = next; setStep(next); },
+        saveDraft,
+        controller.signal,
+        {
+          primaryKey: primarySearchKey.trim() || undefined,
+          fallbackKey: fallbackSearchKey.trim() || undefined,
+          advisorApiKey: advisorApiKey.trim() || undefined,
+          contactPassword: contactPassword.trim() || undefined,
+        },
+      );
+      if (password.current) password.current.value = '';
+      setAdvisorApiKey('');
+      setContactPassword('');
+      setPrimarySearchKey('');
+      setFallbackSearchKey('');
+      if ('models' in result) {
+        setModels(result.models);
+        setPage(1);
+      } else {
+        localStorage.removeItem(setupStorageKey);
+        onOpen(result.selection, true);
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        const message = e instanceof Error ? e.message : '';
+        setFailedStep(currentStep);
+        setError(/^(error|onboarding)\.[a-zA-Z_]+$/.test(message) ? message : 'error.transport');
+      }
+    } finally {
+      if (task.current === controller) {
+        task.current = undefined;
+        if (!controller.signal.aborted) setStep(undefined);
+      }
+    }
+  }
+
+  return <section className="setup first-conversation book-page" aria-labelledby="first-conversation-title">
+    <div className="book-page-head">
+      <h1 id="first-conversation-title">{text(page === 1 ? 'onboarding.page1Title' : 'onboarding.page2Title')}</h1>
+      <span className="book-folio">{text(page === 1 ? 'onboarding.page1Folio' : 'onboarding.page2Folio')}</span>
+    </div>
     {showSearchHelp && <SearchHelpModal locale={locale} onClose={() => setShowSearchHelp(false)} />}
+
     <form onSubmit={event => void submit(event)}>
       <fieldset disabled={Boolean(step)}>
-        <label>{text('onboarding.name')}
-          <input value={name} maxLength={256} required readOnly={started||Boolean(initial?.profileId)}
-            onChange={e => setName(e.target.value)} />
-        </label>
-        <p className="muted field-hint">{text('onboarding.nameCanChangeHint')}</p>
-        <label>{text('config.provider')}
-          <select value={provider} disabled={started||Boolean(initial?.existingConnectionId)} onChange={e => {
-            const nextProv = e.target.value;
-            setProvider(nextProv);
-            if (!searchTouched) {
-              const autoSearch = defaultSearchForProvider(nextProv, endpoint);
-              setPrimarySearchProvider(autoSearch);
-              if (autoSearch !== 'searxng_local') setSearchTouched(true);
-            }
-            if (password.current) password.current.value = '';
-          }}>
-            {Object.entries(providers).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
-          </select>
-        </label>
-        {provider === 'custom_openai' && <label>{text('config.endpoint')}
-          <input type="url" value={endpoint} maxLength={1024} required readOnly={Boolean(initial?.existingConnectionId)}
-            placeholder="https://…/v1" onChange={e => {
-              const nextEp = e.target.value;
-              setEndpoint(nextEp);
-              if (!searchTouched) {
-                setPrimarySearchProvider(defaultSearchForProvider(provider, nextEp));
-              }
-              setModels(undefined);
-              setModel('');
-            }} />
-        </label>}
-        {!models && <>
-          <label>{text('config.key')}
-            <input ref={password} type="password" autoComplete="off" spellCheck={false} maxLength={8192} required={(!started&&!initial?.existingConnectionId)||(Boolean(checkedEndpoint)&&endpoint.replace(/\/+$/,'')!==checkedEndpoint)} />
-          </label>
-          <p className="muted field-hint">{text('onboarding.keyHint')}</p>
-        </>}
+        {page === 1 && <>
+          <p className="muted">{text('onboarding.body')}</p>
 
-        {!models && (
-          <div className="panel-card" style={{marginTop: '0.75rem'}}>
+          <div className="book-section">
+            <label>
+              <span>
+                {text('onboarding.name')}
+                <span className="book-info" title={text('onboarding.nameCanChangeHint')} aria-label={text('onboarding.nameCanChangeHint')}>i</span>
+              </span>
+              <input value={name} maxLength={256} required readOnly={started || Boolean(initial?.profileId)}
+                onChange={e => setName(e.target.value)} />
+            </label>
+            <p className="muted field-hint">{text('onboarding.nameCanChangeHint')}</p>
+          </div>
+
+          <div className="book-section">
+            <label>{text('config.provider')}
+              <select value={provider} disabled={started || Boolean(initial?.existingConnectionId)} onChange={e => {
+                const nextProv = e.target.value;
+                setProvider(nextProv);
+                setAdvisorProvider(nextProv);
+                if (!searchTouched) {
+                  const autoSearch = defaultSearchForProvider(nextProv, endpoint);
+                  setPrimarySearchProvider(autoSearch);
+                  if (autoSearch !== 'searxng_local') setSearchTouched(true);
+                }
+                if (password.current) password.current.value = '';
+              }}>
+                {providerList.map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
+              </select>
+            </label>
+            {provider === 'custom_openai' && <label>{text('config.endpoint')}
+              <input type="url" value={endpoint} maxLength={1024} required readOnly={Boolean(initial?.existingConnectionId)}
+                placeholder="https://…/v1" onChange={e => {
+                  const nextEp = e.target.value;
+                  setEndpoint(nextEp);
+                  if (!searchTouched) setPrimarySearchProvider(defaultSearchForProvider(provider, nextEp));
+                  setModels(undefined);
+                  setModel('');
+                }} />
+            </label>}
+            {!models && <>
+              <label>
+                <span>
+                  {text('config.key')}
+                  <span className="book-info" title={text('onboarding.keyHint')} aria-label={text('onboarding.keyHint')}>i</span>
+                </span>
+                <input ref={password} type="password" autoComplete="off" spellCheck={false} maxLength={8192}
+                  required={(!started && !initial?.existingConnectionId) || (Boolean(checkedEndpoint) && endpoint.replace(/\/+$/, '') !== checkedEndpoint)} />
+              </label>
+              <div>
+                <button type="submit" className="primary" disabled={Boolean(step) || !name.trim()}>
+                  {text('onboarding.connectAndLoadModels')}
+                </button>
+              </div>
+            </>}
+
+            {models && <>
+              <p role="status" className="autonomous-status-banner">{text('onboarding.modelsLoaded')}</p>
+              {models.length > 5 && <label>{text('onboarding.filterModels')}
+                <input type="search" value={modelFilter} onChange={e => setModelFilter(e.target.value)} />
+              </label>}
+              <label>{text('config.model')}
+                <select value={model} required onChange={e => {
+                  const nextModel = e.target.value;
+                  setModel(nextModel);
+                  if (advisorSameProvider && advisorModel === nextModel) setAdvisorModel('');
+                }}>
+                  <option value="">{text('config.choose')}</option>
+                  {(filteredModels ?? []).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+              </label>
+            </>}
+          </div>
+
+          {models && <div className="book-section">
+            <strong>{text('onboarding.advisorSectionTitle')}</strong>
+            <label>{text('onboarding.advisorProvider')}
+              <select value={advisorProvider} onChange={e => {
+                setAdvisorProvider(e.target.value);
+                setAdvisorModel('');
+              }}>
+                {providerList.map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
+              </select>
+            </label>
+            {advisorSameProvider ? (
+              <>
+                <p className="muted field-hint">✓ {text('onboarding.advisorSharedKeyHint')}</p>
+                <label>{text('onboarding.advisorModelLabel')}
+                  <select value={advisorModel} required onChange={e => setAdvisorModel(e.target.value)}>
+                    <option value="">{text('config.choose')}</option>
+                    {(advisorModelOptions ?? []).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                {advisorProvider === 'custom_openai' && <label>{text('config.endpoint')}
+                  <input type="url" value={advisorEndpoint} maxLength={1024} placeholder="https://…/v1"
+                    onChange={e => setAdvisorEndpoint(e.target.value)} />
+                </label>}
+                <label>{text('onboarding.advisorKeyLabel')}
+                  <input type="password" autoComplete="off" spellCheck={false} value={advisorApiKey}
+                    onChange={e => setAdvisorApiKey(e.target.value)} placeholder="••••••••" />
+                </label>
+                <label>{text('onboarding.advisorModelLabel')}
+                  <input type="text" value={advisorModel} maxLength={256} placeholder="e.g. claude-3-5-haiku / gemini-2.5-flash"
+                    onChange={e => setAdvisorModel(e.target.value)} />
+                </label>
+              </>
+            )}
+          </div>}
+
+          <div className="book-section">
             <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'}}>
               <strong>{text('websearch.onboardingTitle')}</strong>
-              <button type="button" onClick={() => setShowSearchHelp(v => !v)}>
-                ? {text('websearch.helpButton')}
-              </button>
+              <button type="button" onClick={() => setShowSearchHelp(v => !v)}>? {text('websearch.helpButton')}</button>
             </div>
-            <p className="muted field-hint">{text('websearch.onboardingHint')}</p>
-            <label>
-              {text('websearch.primaryProvider')}
+            <label>{text('websearch.primaryProvider')}
               <select value={primarySearchProvider} onChange={e => {
                 setSearchTouched(true);
                 setPrimarySearchProvider(e.target.value as WebSearchProvider);
               }}>
                 <option value="searxng_local">{text('websearch.provider.searxng_local')}</option>
-                <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
                 <option value="brave_search">{text('websearch.provider.brave_search')}</option>
+                <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
                 <option value="openrouter_search">{text('websearch.provider.openrouter_search')}</option>
-                <option value="venice_search">{text('websearch.provider.venice_search')}</option>
                 <option value="tavily_search">{text('websearch.provider.tavily_search')}</option>
+                <option value="venice_search">{text('websearch.provider.venice_search')}</option>
               </select>
             </label>
             {primarySearchNeedsKey && (
               canReusePrimaryKey ? (
-                <p className="muted field-hint" style={{marginTop: '0.35rem'}}>
-                  ✓ {text('websearch.sameKeyAutoHint')}
-                </p>
+                <p className="muted field-hint">✓ {text('websearch.sameKeyAutoHint')}</p>
               ) : (
-                <label>
-                  {text('websearch.apiKey')}
-                  <input
-                    data-search-key="primary"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={primarySearchKey}
-                    onChange={e => setPrimarySearchKey(e.target.value)}
-                    placeholder="••••••••"
-                  />
+                <label>{text('websearch.apiKey')}
+                  <input data-search-key="primary" type="password" autoComplete="off" spellCheck={false}
+                    value={primarySearchKey} onChange={e => setPrimarySearchKey(e.target.value)} placeholder="••••••••" />
                 </label>
               )
             )}
-
-            <div style={{marginTop: '0.65rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border, rgba(128,128,128,0.2))'}}>
-              <label className="checkbox-inline">
-                <input
-                  type="checkbox"
-                  checked={startAutonomously}
-                  onChange={e => setStartAutonomously(e.target.checked)}
-                />
-                <strong>{text('onboarding.startAutonomouslyLabel')}</strong>
-              </label>
-              <p className="muted field-hint">{text('onboarding.startAutonomouslyHint')}</p>
-              {startAutonomously && (
-                <label style={{marginTop: '0.35rem'}}>
-                  {text('onboarding.pulseIntervalLabel')}
+            <details>
+              <summary className="muted" style={{cursor: 'pointer'}}>{text('onboarding.advancedTitle')}</summary>
+              <div className="fields" style={{marginTop: '0.5rem'}}>
+                <label>{text('budget.humanName')}
+                  <input type="text" value={humanName} maxLength={128} onChange={e => setHumanName(e.target.value)} />
+                </label>
+                <label>{text('onboarding.pulseIntervalLabel')}
                   <select value={preferredIntervalMinutes} onChange={e => setPreferredIntervalMinutes(e.target.value)}>
                     <option value="15">15 min</option>
                     <option value="30">30 min</option>
@@ -337,106 +522,107 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
                     <option value="180">3 h</option>
                   </select>
                 </label>
-              )}
-            </div>
-
-            <details style={{marginTop: '0.5rem'}}>
-              <summary className="muted" style={{cursor: 'pointer'}}>{text('onboarding.advancedTitle')}</summary>
-              <div className="fields" style={{marginTop: '0.5rem'}}>
-                <label>
-                  {text('budget.humanName')}
-                  <input type="text" value={humanName} maxLength={128} onChange={e => setHumanName(e.target.value)} />
-                </label>
-                <label className="checkbox-inline">
-                  <input type="checkbox" checked={advisorEnabled} onChange={e => setAdvisorEnabled(e.target.checked)} />
-                  {text('budget.advisorToggle')}
-                </label>
-                <label>
-                  {text('websearch.fallbackProvider')}
+                <label>{text('websearch.fallbackProvider')}
                   <select value={fallbackSearchProvider} onChange={e => setFallbackSearchProvider(e.target.value as 'none' | WebSearchProvider)}>
                     <option value="none">{text('websearch.provider.none')}</option>
                     <option value="searxng_local">{text('websearch.provider.searxng_local')}</option>
-                    <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
                     <option value="brave_search">{text('websearch.provider.brave_search')}</option>
+                    <option value="google_grounding">{text('websearch.provider.google_grounding')}</option>
                     <option value="openrouter_search">{text('websearch.provider.openrouter_search')}</option>
-                    <option value="venice_search">{text('websearch.provider.venice_search')}</option>
                     <option value="tavily_search">{text('websearch.provider.tavily_search')}</option>
+                    <option value="venice_search">{text('websearch.provider.venice_search')}</option>
                   </select>
                 </label>
                 {fallbackSearchProvider !== 'none' && fallbackSearchProvider !== 'searxng_local' && (
                   canReuseFallbackKey ? (
                     <p className="muted field-hint">✓ {text('websearch.sameKeyAutoHint')}</p>
                   ) : (
-                    <label>
-                      {text('websearch.fallbackApiKey')}
-                      <input
-                        data-search-key="fallback"
-                        type="password"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={fallbackSearchKey}
-                        onChange={e => setFallbackSearchKey(e.target.value)}
-                        placeholder="••••••••"
-                      />
+                    <label>{text('websearch.fallbackApiKey')}
+                      <input data-search-key="fallback" type="password" autoComplete="off" spellCheck={false}
+                        value={fallbackSearchKey} onChange={e => setFallbackSearchKey(e.target.value)} placeholder="••••••••" />
                     </label>
                   )
                 )}
-                <label>
-                  {text('budget.dailyTokens')}
+                <label>{text('budget.dailyTokens')}
                   <input type="number" min={0} value={dailyTokenLimit} onChange={e => setDailyTokenLimit(e.target.value)} />
                 </label>
-                <label>
-                  {text('budget.weeklyTokens')}
+                <label>{text('budget.weeklyTokens')}
                   <input type="number" min={0} value={weeklyTokenLimit} onChange={e => setWeeklyTokenLimit(e.target.value)} />
                 </label>
-                <label>
-                  {text('budget.monthlyTokens')}
+                <label>{text('budget.monthlyTokens')}
                   <input type="number" min={0} value={monthlyTokenLimit} onChange={e => setMonthlyTokenLimit(e.target.value)} />
-                </label>
-                <label>
-                  {text('budget.dailyUsdCents')}
-                  <input type="number" min={0} value={dailyUsdCentsLimit} onChange={e => setDailyUsdCentsLimit(e.target.value)} />
-                </label>
-                <label>
-                  {text('budget.weeklyUsdCents')}
-                  <input type="number" min={0} value={weeklyUsdCentsLimit} onChange={e => setWeeklyUsdCentsLimit(e.target.value)} />
-                </label>
-                <label>
-                  {text('budget.monthlyUsdCents')}
-                  <input type="number" min={0} value={monthlyUsdCentsLimit} onChange={e => setMonthlyUsdCentsLimit(e.target.value)} />
                 </label>
               </div>
             </details>
           </div>
-        )}
-
-        {models && <>
-          <p role="status" className="autonomous-status-banner">{text('onboarding.modelsLoaded')}</p>
-          {models.length > 5 && <label>{text('onboarding.filterModels')}
-            <input type="search" value={modelFilter} onChange={e => {
-              const nextFilter = e.target.value;
-              setModelFilter(nextFilter);
-              const q = nextFilter.trim().toLowerCase();
-              if (model && q && !models.some(m => m.id === model && (m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)))) {
-                setModel('');
-              }
-            }} placeholder="gpt-4o, claude, gemini…" />
-          </label>}
-          <label>{text('onboarding.chooseModel')}
-            <select value={model} onChange={e => setModel(e.target.value)} required>
-              <option value="">{text('config.choose')}</option>
-              {(filteredModels ?? models).map(m => <option key={m.id} value={m.id}>{m.label} ({m.id})</option>)}
-            </select>
-          </label>
         </>}
-        <div className="first-conversation-actions">
-          <button className="primary" disabled={!name.trim() || !primarySearchReady || Boolean(models && !model)}>{text('onboarding.start')}</button>
-          {(started || Boolean(initial?.profileId)) && <button type="button" onClick={() => void discardDraft()}>{text('onboarding.resetDraft')}</button>}
-          {onCancel && <button type="button" onClick={() => { localStorage.removeItem(setupStorageKey); onCancel(); }}>{text('onboarding.cancel')}</button>}
+
+        {page === 2 && <>
+          <p className="muted">{text('onboarding.page2Subtitle')}</p>
+          <div className="book-section">
+            <label>{text('onboarding.contactChannelLabel')}
+              <select value={contactChannel} onChange={e => setContactChannel(e.target.value as 'email')}>
+                <option value="email">{text('onboarding.contactEmailOption')}</option>
+              </select>
+            </label>
+            <p className="muted field-hint">{text('onboarding.contactPlannedNote')}</p>
+            <label>{text('onboarding.contactRecipientEmail')}
+              <input type="email" value={contactRecipientEmail} maxLength={256} placeholder="you@example.com"
+                onChange={e => setContactRecipientEmail(e.target.value)} />
+            </label>
+            <label>{text('onboarding.contactSenderEmail')}
+              <input type="email" value={contactSenderEmail} maxLength={256} placeholder="resident@example.com"
+                onChange={e => setContactSenderEmail(e.target.value)} />
+            </label>
+            <label>{text('onboarding.contactEmailPassword')}
+              <input type="password" autoComplete="off" spellCheck={false} value={contactPassword}
+                onChange={e => setContactPassword(e.target.value)} placeholder="••••••••" />
+            </label>
+            <details>
+              <summary className="muted" style={{cursor: 'pointer'}}>{text('onboarding.advancedTitle')}</summary>
+              <div className="fields" style={{marginTop: '0.5rem'}}>
+                <label>{text('onboarding.contactSmtpHost')}
+                  <input type="text" value={contactSmtpHost} maxLength={256} placeholder="smtp.gmail.com"
+                    onChange={e => setContactSmtpHost(e.target.value)} />
+                </label>
+                <label>{text('onboarding.contactImapHost')}
+                  <input type="text" value={contactImapHost} maxLength={256} placeholder="imap.gmail.com"
+                    onChange={e => setContactImapHost(e.target.value)} />
+                </label>
+              </div>
+            </details>
+            <p className="muted field-hint">{text('onboarding.contactNoTestHint')}</p>
+          </div>
+        </>}
+
+        {step && <p role="status">{text('onboarding.' + step)}</p>}
+        {error && <div role="alert" className="error">
+          {failedStep && <p>{text('onboarding.' + failedStep)}</p>}
+          <p>{text(error)}</p>
+        </div>}
+
+        <div className="book-actions">
+          <div style={{display: 'flex', gap: '0.5rem', flexWrap: 'wrap'}}>
+            {page === 2 && <button type="button" onClick={() => { setError(''); setPage(1); }}>{text('onboarding.prevPage')}</button>}
+            {onCancel && <button type="button" onClick={() => { localStorage.removeItem(setupStorageKey); onCancel(); }}>{text('onboarding.cancel')}</button>}
+            {(started || Boolean(initial?.profileId)) && (
+              <button type="button" onClick={() => void discardDraft()}>{text('onboarding.resetDraft')}</button>
+            )}
+          </div>
+          <div>
+            {page === 1 && models && (
+              <button type="submit" className="primary" disabled={Boolean(step) || !name.trim() || !model || !advisorModel.trim() || !primarySearchReady}>
+                {text('onboarding.nextPage')}
+              </button>
+            )}
+            {page === 2 && (
+              <button type="submit" className="primary" disabled={Boolean(step)}>
+                {text('onboarding.launchHome')}
+              </button>
+            )}
+          </div>
         </div>
       </fieldset>
     </form>
-    {step && !error && <p role="status">{text('onboarding.' + step)}</p>}
-    {error && <p role="alert" className="error">{failedStep ? text('onboarding.' + failedStep) + ' · ' : ''}{text(error)}</p>}
   </section>;
 }

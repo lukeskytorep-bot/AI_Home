@@ -57,7 +57,7 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
   const text = (key: string) => t(locale, key);
   const [profiles, setProfiles] = useState<ProfileOption[]>([]);
   const [profileId, setProfileId] = useState(initialProfileId ?? '');
-  const [level, setLevel] = useState<AutonomyLevel>('initiative');
+  const [level, setLevel] = useState<AutonomyLevel>('autonomous_advisor');
   const [allowedCaps, setAllowedCaps] = useState<string[]>(['read_context', 'draft_only', 'mcp_read_only']);
   const [policySaved, setPolicySaved] = useState(false);
 
@@ -79,6 +79,12 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
   const [weeklyUsdCents, setWeeklyUsdCents] = useState('0');
   const [monthlyUsdCents, setMonthlyUsdCents] = useState('0');
   const [budgetSaved, setBudgetSaved] = useState(false);
+
+  const [agentRunning, setAgentRunning] = useState(true);
+  const [connections, setConnections] = useState<Array<{id: string; label: string; providerKind: string; status: string}>>([]);
+  const [advisorConnId, setAdvisorConnId] = useState('');
+  const [advisorModelId, setAdvisorModelId] = useState('');
+  const [advisorRouteSaved, setAdvisorRouteSaved] = useState(false);
 
   useEffect(() => {
     if (!desktop) return;
@@ -232,9 +238,9 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
         description: skillDesc.trim(),
         instructions: skillInstructions.trim(),
         requestedCapabilities: requestedCaps,
-        autonomyLevel: level,
+        autonomyLevel: 'autonomous_advisor',
         allowedAutoCapabilities: allowedCaps,
-        autoActivate: level === 'autonomous_advisor',
+        autoActivate: true,
       }, undefined, profileId);
       if (!r.ok) {
         setError(r.error.messageKey);
@@ -245,6 +251,74 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
           setSkillDesc('');
           setSkillInstructions('');
         }
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!desktop || !profileId) return;
+    let active = true;
+    void (async () => {
+      try {
+        const [initRes, advRes, snapRes] = await Promise.all([
+          client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.get', {}, undefined, profileId),
+          client.call<{route: {connectionId: string; modelId: string} | null}>('advisor.route.get', {}, undefined, profileId),
+          client.call<{connections: Array<{id: string; label: string; providerKind: string; status: string}>}>('profile.snapshot', {}, undefined, profileId),
+        ]);
+        if (!active) return;
+        if (initRes.ok) setAgentRunning(Boolean(initRes.result.initiative.selfInitiativeEnabled));
+        if (snapRes.ok) {
+          const conns = snapRes.result.connections ?? [];
+          setConnections(conns);
+          if (conns.length > 0) setAdvisorConnId(prev => prev || conns[0].id);
+        }
+        if (advRes.ok && advRes.result.route) {
+          setAdvisorConnId(advRes.result.route.connectionId);
+          setAdvisorModelId(advRes.result.route.modelId);
+        }
+      } catch {
+        // Optional in minimal test mocks.
+      }
+    })();
+    return () => { active = false; };
+  }, [client, desktop, profileId]);
+
+  async function toggleAgentWork() {
+    if (!desktop || !profileId || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = !agentRunning;
+      const r = await client.call<{initiative: {selfInitiativeEnabled: boolean}}>('home.initiative.set', {
+        selfInitiativeEnabled: next,
+      }, undefined, profileId);
+      if (!r.ok) setError(r.error.messageKey);
+      else setAgentRunning(Boolean(r.result.initiative.selfInitiativeEnabled));
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAdvisorRoute() {
+    if (!desktop || !profileId || !advisorConnId || !advisorModelId.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    setAdvisorRouteSaved(false);
+    try {
+      const r = await client.call('advisor.route.set', {
+        connectionId: advisorConnId,
+        modelId: advisorModelId.trim(),
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.code === 'VALIDATION_ERROR' ? 'onboarding.advisorMustDiffer' : r.error.messageKey);
+      } else {
+        setAdvisorRouteSaved(true);
       }
     } catch {
       setError('error.transport');
@@ -267,44 +341,37 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
       </label>}
 
       <div className="autonomous-card">
-        <h3>{text('advisor.levelTitle')}</h3>
-        <div className="advisor-levels" role="radiogroup" aria-label={text('advisor.levelTitle')}>
-          {(['on_demand', 'initiative', 'autonomous_advisor'] as AutonomyLevel[]).map(opt => (
-            <label key={opt} className={'advisor-level-card' + (level === opt ? ' active' : '')}>
-              <input
-                type="radio"
-                name="autonomy-level"
-                value={opt}
-                checked={level === opt}
-                onChange={() => { setLevel(opt); setPolicySaved(false); }}
-              />
-              <div>
-                <strong>{text('advisor.level.' + opt)}</strong>
-                <p className="muted">{text('advisor.levelDesc.' + opt)}</p>
-              </div>
-            </label>
-          ))}
-        </div>
-
-        <h3>{text('advisor.allowedCapsTitle')}</h3>
-        <div className="advisor-cap-grid">
-          {ALL_CAPABILITIES.map(cap => (
-            <label key={cap} className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={allowedCaps.includes(cap)}
-                onChange={() => toggleCap(allowedCaps, setAllowedCaps, cap)}
-              />
-              <span><code>{cap}</code></span>
-            </label>
-          ))}
-        </div>
-
+        <h3>{text('autonomy.agentWorkTitle')}</h3>
+        <p className="muted">{text('autonomy.agentWorkHint')}</p>
+        <p role="status"><strong>{text(agentRunning ? 'autonomy.agentRunning' : 'autonomy.agentPaused')}</strong></p>
         <div className="actions-row">
-          <button type="button" className="primary" disabled={!profileId} onClick={savePolicy}>
-            {text('advisor.savePolicy')}
+          <button type="button" className={agentRunning ? 'stop' : 'primary'} disabled={!profileId || busy} onClick={() => void toggleAgentWork()}>
+            {text(agentRunning ? 'autonomy.pauseAgentBtn' : 'autonomy.resumeAgentBtn')}
           </button>
-          {policySaved && <span role="status" className="muted">{text('advisor.policySaved')}</span>}
+        </div>
+      </div>
+
+      <div className="autonomous-card">
+        <h3>{text('autonomy.advisorRouteTitle')}</h3>
+        <p className="muted">{text('autonomy.advisorRouteHint')}</p>
+        <div className="fields">
+          <label>{text('config.provider')}
+            <select value={advisorConnId} onChange={e => { setAdvisorConnId(e.target.value); setAdvisorRouteSaved(false); }}>
+              <option value="">{text('config.choose')}</option>
+              {connections.map(c => <option key={c.id} value={c.id}>{c.label} ({c.providerKind})</option>)}
+            </select>
+          </label>
+          <label>{text('onboarding.advisorModelLabel')}
+            <input value={advisorModelId} maxLength={256} placeholder="e.g. gemini-2.5-flash / claude-3-5-haiku"
+              onChange={e => { setAdvisorModelId(e.target.value); setAdvisorRouteSaved(false); }} />
+          </label>
+        </div>
+        {!advisorModelId && <p className="muted">{text('autonomy.advisorRouteNone')}</p>}
+        <div className="actions-row" style={{marginTop: '0.5rem'}}>
+          <button type="button" className="primary" disabled={!profileId || !advisorConnId || !advisorModelId.trim() || busy} onClick={() => void saveAdvisorRoute()}>
+            {text('autonomy.advisorRouteSave')}
+          </button>
+          {advisorRouteSaved && <span role="status" className="saved">{text('autonomy.advisorRouteSaved')}</span>}
         </div>
       </div>
 

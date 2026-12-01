@@ -514,9 +514,6 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             <button type="button" disabled={busy} onClick={() => void toggleWelcome()}>
               {text('homelife.welcomeBtn')}
             </button>
-            <button type="button" disabled={busy} onClick={() => void ensureStarters()}>
-              {text('homelife.startersBtn')}
-            </button>
           </div>
         </div>
 
