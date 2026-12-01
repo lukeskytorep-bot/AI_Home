@@ -1368,6 +1368,211 @@ async fn paczka3_name_inspirations_two_stage_orientation_advisor_ask_and_skill_c
     assert!(items.iter().any(|x| x["decision"] == "advisor_answer"));
 }
 
+#[tokio::test]
+async fn paczka4_advisor_deduplication_across_restart_and_normal_vs_urgent_priority() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 3 scripted Advisor reviews:
+    // 1. Normal nudge on `stalled_goal:g1` -> saved, does NOT wake sleeping Resident!
+    // 2. After restart: SAME `stalled_goal:g1` -> deduplicated! (Still only 1 advice in log!)
+    // 3. Urgent nudge on `unanswered_message:human_1` -> saved AND triggers one wake pulse!
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        r#"{"decision":"nudge_resident","issueKey":"stalled_goal:g1","priority":"normal","assessment":"Goal g1 stalled","messageToResident":"Check in on goal g1 when you wake up."}"#.to_string(),
+        r#"{"decision":"nudge_resident","issueKey":"stalled_goal:g1","priority":"normal","assessment":"Goal g1 still stalled","messageToResident":"Repeating advice for g1."}"#.to_string(),
+        r#"{"decision":"nudge_resident","issueKey":"unanswered_message:human_1","priority":"urgent","urgentReason":"Housemate asked an urgent question","assessment":"Urgent unanswered note","messageToResident":"Your housemate left an urgent note!"}"#.to_string(),
+    ])));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let replies_srv = replies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 32768];
+            let _ = sock.read(&mut buf).await;
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| r#"{"decision":"all_good","assessment":"All good"}"#.to_string());
+            let body = json!({
+                "id": "chatcmpl-p4",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new("paczka4-advisor-dedup");
+    let db = dir.path().join("ai-home.db");
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+
+    let pid = {
+        let store = Store::open(&db).await.unwrap();
+        let pool = store.pool.clone();
+        let app = Application::with_vault(store, vault.clone());
+
+        let prof = app
+            .dispatch(json!({
+                "contractVersion": 1,
+                "requestId": "req-p4-prof",
+                "command": "profile.create",
+                "payload": {"displayName": "Ryś"}
+            }))
+            .await;
+        let pid = prof.response["result"]["id"].as_str().unwrap().to_string();
+
+        let conn = app
+            .dispatch(json!({
+                "contractVersion": 1,
+                "requestId": "req-p4-conn",
+                "profileId": pid,
+                "command": "connection.create",
+                "payload": {
+                    "connection": {
+                        "providerKind": "custom_openai",
+                        "endpoint": format!("http://{addr}/v1"),
+                        "label": "MockLLM"
+                    },
+                    "credential": {"secret": "mock-key-p4"}
+                }
+            }))
+            .await;
+        let conn_id = conn.response["result"]["id"].as_str().unwrap().to_string();
+
+        // Enable initiative and put Resident to sleep for 60 minutes.
+        let _ = app
+            .dispatch(json!({
+                "contractVersion": 1,
+                "requestId": "req-p4-init",
+                "profileId": pid,
+                "command": "home.initiative.set",
+                "payload": {"selfInitiativeEnabled": true, "preferredIntervalMinutes": 60}
+            }))
+            .await;
+        let future_wake = (chrono::Utc::now() + chrono::Duration::minutes(60)).to_rfc3339();
+        sqlx::query(
+            "UPDATE profile_home_initiative SET body=json_set(body,'$.nextWakeAt',?,'$.wakeMode','timer') WHERE profile_id=?",
+        )
+        .bind(&future_wake)
+        .bind(&pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let adv_set = app
+            .dispatch(json!({
+                "contractVersion": 1,
+                "requestId": "req-p4-advset",
+                "profileId": pid,
+                "command": "advisor.route.set",
+                "payload": {"connectionId": conn_id, "modelId": "mock-advisor-model"}
+            }))
+            .await;
+        assert_eq!(adv_set.response["ok"], true);
+
+        // Review 1 (Normal priority): recorded, inbox queued, Resident stays asleep (>30m)!
+        let r1 = app
+            .dispatch(json!({
+                "contractVersion": 1,
+                "requestId": "req-p4-r1",
+                "profileId": pid,
+                "command": "advisor.check.run",
+                "payload": {"reason": "morning_pulse", "locale": "en"}
+            }))
+            .await;
+        assert_eq!(r1.response["ok"], true);
+        assert_eq!(r1.response["result"]["decision"], "nudge_resident");
+        assert_eq!(r1.response["result"]["nudgedResident"], true);
+
+        let svc = ai_home::session_handoff::SessionHandoffService::new(
+            pool.clone(),
+            vault.clone(),
+            Some(db.clone()),
+        );
+        let wake_after_normal = svc.next_due_initiative_wake().await.unwrap().unwrap().1;
+        assert!(
+            wake_after_normal > chrono::Utc::now() + chrono::Duration::minutes(30),
+            "Normal advice must NOT wake a sleeping Resident!"
+        );
+        pid
+    };
+
+    // Simulate full app restart by reopening Store!
+    let store2 = Store::open(&db).await.unwrap();
+    let pool2 = store2.pool.clone();
+    let app2 = Application::with_vault(store2, vault.clone());
+
+    // Review 2 (SAME open issueKey after restart): MUST be deduplicated!
+    let r2 = app2
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p4-r2",
+            "profileId": pid,
+            "command": "advisor.check.run",
+            "payload": {"reason": "inactivity", "locale": "en"}
+        }))
+        .await;
+    assert_eq!(r2.response["ok"], true);
+    assert_eq!(r2.response["result"]["decision"], "deduplicated");
+    assert_eq!(r2.response["result"]["nudgedResident"], false);
+
+    let log_after_r2 = app2
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p4-log2",
+            "profileId": pid,
+            "command": "advisor.log.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(
+        log_after_r2.response["result"]["items"].as_array().unwrap().len(),
+        1,
+        "Deduplicated review must NOT create a second advice entry!"
+    );
+
+    // Review 3 (NEW URGENT issueKey): saved AND triggers immediate wake pulse!
+    let r3 = app2
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p4-r3",
+            "profileId": pid,
+            "command": "advisor.check.run",
+            "payload": {"reason": "manual", "locale": "en"}
+        }))
+        .await;
+    assert_eq!(r3.response["ok"], true);
+    assert_eq!(r3.response["result"]["decision"], "nudge_resident");
+    assert_eq!(r3.response["result"]["nudgedResident"], true);
+
+    let svc2 = ai_home::session_handoff::SessionHandoffService::new(
+        pool2.clone(),
+        vault.clone(),
+        Some(db.clone()),
+    );
+    let wake_after_urgent = svc2.next_due_initiative_wake().await.unwrap().unwrap().1;
+    assert!(
+        wake_after_urgent <= chrono::Utc::now() + chrono::Duration::seconds(5),
+        "Urgent advice must schedule an immediate wake pulse!"
+    );
+}
+
+
 
 
 

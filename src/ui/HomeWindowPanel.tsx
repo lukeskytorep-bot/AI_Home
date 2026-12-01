@@ -508,9 +508,6 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             <button type="button" className="primary" disabled={busy} onClick={() => void wakeResidentNow()}>
               {text('initiative.wakeNowBtn')}
             </button>
-            <button type="button" disabled={busy} onClick={() => setShowRename(v => !v)}>
-              {text('homelife.renameBtn')}
-            </button>
             <button type="button" disabled={busy} onClick={() => void toggleWelcome()}>
               {text('homelife.welcomeBtn')}
             </button>

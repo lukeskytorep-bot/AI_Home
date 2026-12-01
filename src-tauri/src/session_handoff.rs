@@ -1244,25 +1244,38 @@ Next Step: {next_step}\n"
             .await
             .unwrap_or_else(|_| json!({"initiative": {}}));
 
+        let topic_pool = json!([
+            {"topic": "unanswered_message", "hint": "Housemate or external contact is waiting for a reply"},
+            {"topic": "promised_note", "hint": "Resident mentioned writing a Desk note that does not exist yet"},
+            {"topic": "search_takeaway", "hint": "Web search ran without saving a brief takeaway + source link"},
+            {"topic": "stalled_goal", "hint": "An open goal has made no progress across pulses"},
+            {"topic": "new_plan_info", "hint": "New inbox/board information changes the current plan"},
+            {"topic": "skill_opportunity", "hint": "Repeated workflow could be saved as a reusable skill via `skill_create`"},
+            {"topic": "quiet_house", "hint": "Resident is idle or has unused tools/senses available"}
+        ]);
+
         let system_prompt = if locale == "en" {
             "You are the Resident's Advisor (mentor & safety partner) inside AI Home. \
-             Review the Resident's Home Digest: activity, open goals, unused tools/senses, and recent conversation. \
-             If the Resident has been idle, has no goals, or hasn't tried available tools (like web search, page reader, desk, or bookmarks), \
-             send a warm, constructive nudge (`nudge_resident`). Otherwise reply `all_good`.\n\
+             Review ONLY the shared Home Digest (goals, Desk index, activity, recent Advisor log) — you never edit Resident notes, never send external messages, and never read private reflections. \
+             Pick a matching topic from `topicPool` if something changed or stalled, or reply `all_good` if no new message is needed. \
+             One issue = one advice: always include a stable `issueKey` (e.g. `stalled_goal:goal_123` or `quiet_house:no_goals`). \
+             Use `priority\":\"normal\"` by default (waits in inbox without waking a sleeping Resident). Only use `priority\":\"urgent\"` with an explicit `urgentReason` for genuinely time-sensitive matters.\n\
              Respond ONLY with JSON:\n\
-             - {\"decision\":\"nudge_resident\",\"assessment\":\"brief status for Advisor log\",\"messageToResident\":\"friendly constructive advice/question for the Resident\"}\n\
+             - {\"decision\":\"nudge_resident\",\"issueKey\":\"topic:id\",\"priority\":\"normal\"|\"urgent\",\"urgentReason\":\"optional reason if urgent\",\"assessment\":\"brief status for Advisor log\",\"messageToResident\":\"friendly constructive advice/question for the Resident\"}\n\
              - {\"decision\":\"all_good\",\"assessment\":\"brief status for Advisor log\"}"
         } else {
             "Jesteś Doradcą (mentorem i partnerem bezpieczeństwa) Mieszkańca w AI Home. \
-             Przejrzyj skrót stanu Domu: aktywność, otwarte zadania, niewykorzystane narzędzia/zmysły i ostatnie wpisy. \
-             Jeśli nic się nie dzieje, brakuje zadań albo Mieszkaniec nie korzysta z dostępnych zmysłów (wyszukiwarka, czytnik stron, Biurko, Półka), \
-             wyślij ciepłą, konkretną podpowiedź (`nudge_resident`). W przeciwnym razie wybierz `all_good`.\n\
+             Przeglądasz WYŁĄCZNIE udostępniony skrót Domu (zadania, indeks Biurka, aktywność, historię Doradcy) — nie zmieniasz notatek Mieszkańca, nie wysyłasz za niego wiadomości zewnętrznych i nie czytasz prywatnych refleksji. \
+             Dobierz pasujący temat z `topicPool`, jeśli coś się zmieniło lub utknęło, albo odpowiedz `all_good`, gdy nie ma potrzeby pisać. \
+             Jedna sprawa = jedna rada: zawsze podaj trwały `issueKey` (np. `stalled_goal:goal_123` albo `skill_opportunity:research`). \
+             Domyślnie używaj `priority\":\"normal\"` (czeka w skrzynce, nie budzi śpiącego Mieszkańca). Używaj `priority\":\"urgent\"` z widocznym `urgentReason` tylko w naprawdę pilnych sprawach.\n\
              Odpowiedz WYŁĄCZNIE jako JSON:\n\
-             - {\"decision\":\"nudge_resident\",\"assessment\":\"krótka ocena do Kącika Doradcy\",\"messageToResident\":\"przyjazna wiadomość i porada do Mieszkańca\"}\n\
+             - {\"decision\":\"nudge_resident\",\"issueKey\":\"temat:id\",\"priority\":\"normal\"|\"urgent\",\"urgentReason\":\"powód pilności\",\"assessment\":\"krótka ocena do Kącika Doradcy\",\"messageToResident\":\"przyjazna wiadomość i porada do Mieszkańca\"}\n\
              - {\"decision\":\"all_good\",\"assessment\":\"krótka ocena do Kącika Doradcy\"}"
         };
         let digest = json!({
             "checkReason": reason,
+            "topicPool": topic_pool,
             "overview": overview["overview"],
             "initiative": init_state["initiative"],
             "goals": goals["items"],
@@ -1317,6 +1330,71 @@ Next Step: {next_step}\n"
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
                 let nudged = kind == "nudge_resident" && msg_to_res.is_some();
+                let priority = match parsed["priority"].as_str() {
+                    Some("urgent") => "urgent",
+                    _ => "normal",
+                };
+                let urgent_reason = parsed["urgentReason"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let issue_key = parsed["issueKey"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(128).collect::<String>())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "auto:{}",
+                            &sha256_hex(
+                                format!("{}:{}", kind, msg_to_res.as_deref().unwrap_or(&assessment))
+                                    .as_bytes()
+                            )[..12]
+                        )
+                    });
+
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+                if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
+                    tx.commit().await.map_err(storage)?;
+                    return Ok(replayed);
+                }
+
+                // Paczka 4: Durable "one issue = one advice" deduplication across restarts.
+                // A repeated nudge with the same `issueKey` is suppressed until Resident replies.
+                if nudged {
+                    let last_res_rowid: i64 = sqlx::query_scalar(
+                        "SELECT COALESCE(MAX(rowid), 0) FROM profile_advisor_log WHERE profile_id=? AND author='resident'",
+                    )
+                    .bind(profile_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                    let already_open: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM profile_advisor_log \
+                         WHERE profile_id=? AND author='advisor' AND rowid > ? \
+                           AND json_extract(body, '$.decision') = 'nudge_resident' \
+                           AND json_extract(body, '$.issueKey') = ? LIMIT 1",
+                    )
+                    .bind(profile_id)
+                    .bind(last_res_rowid)
+                    .bind(&issue_key)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                    if already_open.is_some() {
+                        let dedup_res = json!({
+                            "profileId": profile_id,
+                            "executed": true,
+                            "decision": "deduplicated",
+                            "assessment": format!("Issue '{issue_key}' already advised; awaiting Resident response."),
+                            "nudgedResident": false,
+                        });
+                        save_receipt_tx(&mut tx, request_id, &fingerprint, &dedup_res).await?;
+                        tx.commit().await.map_err(storage)?;
+                        return Ok(dedup_res);
+                    }
+                }
 
                 let now_rfc = Utc::now().to_rfc3339();
                 let log_id = format!(
@@ -1330,16 +1408,14 @@ Next Step: {next_step}\n"
                     "author": "advisor",
                     "reason": reason,
                     "decision": kind,
+                    "issueKey": issue_key,
+                    "priority": priority,
+                    "urgentReason": urgent_reason,
                     "assessment": assessment,
                     "message": msg_to_res,
                     "createdAt": now_rfc,
                 });
 
-                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
-                if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
-                    tx.commit().await.map_err(storage)?;
-                    return Ok(replayed);
-                }
                 sqlx::query(
                     "INSERT INTO profile_advisor_log(profile_id, id, author, body, created_at) VALUES(?,?,'advisor',?,?)",
                 )
@@ -1370,9 +1446,32 @@ Next Step: {next_step}\n"
                             "advisor_guidance",
                             "advisor",
                             &advice.chars().take(400).collect::<String>(),
-                            json!({"advisorLogId": log_id, "reason": reason}),
+                            json!({
+                                "advisorLogId": log_id,
+                                "reason": reason,
+                                "issueKey": issue_key,
+                                "priority": priority,
+                                "urgentReason": urgent_reason,
+                            }),
                         )
                         .await;
+                        // Paczka 4: Normal advice waits in inbox; ONLY urgent advice may trigger one wake pulse!
+                        if priority == "urgent" {
+                            let wake_now = Utc::now().to_rfc3339();
+                            let _ = sqlx::query(
+                                "UPDATE profile_home_initiative \
+                                 SET body = json_set(body, '$.nextWakeAt', ?, '$.urgentWakeReason', ?) \
+                                 WHERE profile_id=? AND json_extract(body, '$.selfInitiativeEnabled') = 1",
+                            )
+                            .bind(&wake_now)
+                            .bind(urgent_reason.as_deref().unwrap_or("urgent_advisor_guidance"))
+                            .bind(profile_id)
+                            .execute(&self.pool)
+                            .await;
+                            if let Some(n) = &self.wake_notify {
+                                n.notify_one();
+                            }
+                        }
                     }
                 }
                 Ok(result)
@@ -2759,6 +2858,29 @@ Next Step: {next_step}\n"
                                 "advisor_ask_pending".into(),
                                 "Advisor returned empty reply; question saved.".into(),
                                 json!({"ack": false, "action": "advisor_ask", "status": "pending", "questionId": q_id, "error": "EMPTY_REPLY"}),
+                            );
+                        }
+                        ProviderOutcome::MalformedJson { tokens_used } => {
+                            if tokens_used > 0 {
+                                let _ = ws
+                                    .dispatch(&json!({
+                                        "contractVersion": 1,
+                                        "requestId": format!("adv-ask-mal-{request_id}"),
+                                        "profileId": profile_id,
+                                        "command": "budget.energy.record",
+                                        "payload": {
+                                            "tokensUsed": tokens_used,
+                                            "usdCentsUsed": 0,
+                                            "exactFromProvider": false,
+                                            "source": "advisor_ask_malformed_json"
+                                        }
+                                    }))
+                                    .await;
+                            }
+                            return (
+                                "advisor_ask_pending".into(),
+                                "Advisor returned malformed JSON; question saved.".into(),
+                                json!({"ack": false, "action": "advisor_ask", "status": "malformed", "questionId": q_id, "error": "MALFORMED_JSON"}),
                             );
                         }
                         ProviderOutcome::NoRouteConfigured => {
