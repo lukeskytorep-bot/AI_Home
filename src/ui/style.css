@@ -115,5 +115,8 @@ input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0;accent-co
 .book-section{padding:12px 0;border-bottom:1px dashed color-mix(in srgb,var(--border) 60%,transparent);display:grid;gap:8px}
 .book-section:last-of-type{border-bottom:none}
 .book-info{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:6px;border-radius:50%;border:1px solid var(--border);font-size:11px;font-weight:600;color:var(--muted);cursor:help;vertical-align:middle}
+.info-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;min-height:20px;padding:0;margin-left:6px;border-radius:50%;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:12px;font-weight:600;line-height:1;cursor:pointer;vertical-align:middle;flex-shrink:0}
+.info-icon-btn:hover,.info-icon-btn[aria-expanded="true"]{color:var(--accent);border-color:var(--accent)}
+.info-popover{margin:4px 0 2px;padding:8px 11px;border-radius:8px;border:1px solid var(--border);background:var(--surface);font-size:13px;line-height:1.45;color:var(--muted)}
 .book-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid color-mix(in srgb,var(--border) 75%,#c7b28a)}
 @media(max-width:700px){.settings-tabs{gap:6px}.settings-tab{flex:1 1 auto;text-align:center}.header-status-group{gap:8px}.book-page{padding:20px 18px 20px 24px}}

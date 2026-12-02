@@ -77,6 +77,7 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
   const [sendTo, setSendTo] = useState('');
   const [sendSubject, setSendSubject] = useState('');
   const [sendBody, setSendBody] = useState('');
+  const [showEmailInfo, setShowEmailInfo] = useState(false);
 
   const loadAll = useCallback(async (pid: string) => {
     if (!desktop || !pid) return;
@@ -323,7 +324,29 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
     </div>
 
     <div className="autonomous-card">
-      <h3>{text('channels.emailTitle')}</h3>
+      <div style={{display: 'flex', alignItems: 'center', gap: '0.35rem'}}>
+        <h3 style={{margin: 0}}>{text('channels.emailTitle')}</h3>
+        <button
+          type="button"
+          className="info-icon-btn"
+          aria-label={text('email.setupInfoLabel')}
+          aria-expanded={showEmailInfo}
+          title={text('email.setupInfoLabel')}
+          onClick={() => setShowEmailInfo(v => !v)}
+        >i</button>
+      </div>
+      {showEmailInfo && (
+        <div className="info-popover" role="note">
+          <p style={{margin: '0 0 0.45rem'}}>{text('email.setupInfoIntro')}</p>
+          <ul style={{margin: '0 0 0.45rem', paddingLeft: '1.1rem', display: 'grid', gap: '0.25rem'}}>
+            <li>{text('email.setupInfoGmail')}</li>
+            <li>{text('email.setupInfoIcloud')}</li>
+            <li>{text('email.setupInfoFastmail')}</li>
+            <li>{text('email.setupInfoZoho')}</li>
+          </ul>
+          <p style={{margin: 0}}>{text('email.setupInfoNote')}</p>
+        </div>
+      )}
       <p className="muted">{text('channels.emailSubtitle')}</p>
       <form onSubmit={e => void saveEmail(e)}>
         <div className="fields">

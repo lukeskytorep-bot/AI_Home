@@ -1027,6 +1027,19 @@
     "channels.emailSendTo": "Adres odbiorcy",
     "channels.emailSendSubject": "Temat",
     "channels.emailSendBody": "Treść wiadomości",
-    "channels.emailSendBtn": "Wyślij e-mail (SMTP)"
+    "channels.emailSendBtn": "Wyślij e-mail (SMTP)",
+    "onboarding.advisorInfoLabel": "Kim jest Doradca i dlaczego to osobny model?",
+    "onboarding.advisorInfoBody": "Doradca to niezależny drugi model, który odpowiada na pytania Mieszkańca, przegląda aktywność domu i zostawia spokojne wskazówki. Dzięki osobnemu modelowi daje drugie spojrzenie, ale nie przejmuje decyzji Mieszkańca, nie zmienia jego notatek ani nie wysyła za niego wiadomości.",
+    "email.setupInfoLabel": "Jak skonfigurować pocztę e-mail (IMAP / SMTP i hasło aplikacji)",
+    "email.setupInfoIntro": "Wystarczy dowolna zwykła skrzynka z obsługą IMAP i SMTP (nie musi być specjalna dla AI). Najlepiej założyć osobną skrzynkę tylko dla Mieszkańca, włączyć weryfikację dwuetapową (2FA) i wygenerować Hasło do aplikacji (App Password) zamiast głównego hasła.",
+    "email.setupInfoGmail": "Gmail — IMAP: imap.gmail.com · SMTP: smtp.gmail.com (lub :587) → Najpierw włącz Weryfikację dwuetapową (2FA), a potem otwórz myaccount.google.com/apppasswords (lub wpisz „App passwords” w wyszukiwarce Konta Google), aby wygenerować 16-znakowe hasło aplikacji.",
+    "email.setupInfoIcloud": "iCloud Mail — IMAP: imap.mail.me.com · SMTP: smtp.mail.me.com:587 → Konto Apple (account.apple.com) → Logowanie i ochrona → Hasła do aplikacji.",
+    "email.setupInfoFastmail": "Fastmail — IMAP: imap.fastmail.com · SMTP: smtp.fastmail.com → Settings → Privacy & Security → Integrations → New App Password (IMAP + SMTP).",
+    "email.setupInfoZoho": "Zoho Mail — IMAP: imap.zoho.com · SMTP: smtp.zoho.com → Włącz IMAP w ustawieniach poczty → Zoho Account → Security → App Passwords.",
+    "email.setupInfoNote": "Uwaga: Outlook.com / Microsoft 365 blokuje logowanie samym hasłem dla SMTP/IMAP (wymaga OAuth2), a darmowy Proton Mail nie udostępnia IMAP/SMTP bez Proton Bridge.",
+    "uncertain.badge": "Niepewne akcje",
+    "uncertain.hint": "Operacje przerwane przed potwierdzeniem. Doradca ocenia je automatycznie i wskazuje, co jest pilne, a co można spokojnie odhaczyć.",
+    "uncertain.resolveBtn": "Odhacz",
+    "uncertain.resolvedNotice": "Niepewna sprawa została odhaczona."
   }
 }

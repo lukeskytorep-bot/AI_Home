@@ -154,6 +154,15 @@ fn sanitize_header(v: &str) -> String {
     v.replace(['\r', '\n'], " ").trim().to_string()
 }
 
+fn encode_rfc2047_header(v: &str) -> String {
+    let clean = sanitize_header(v);
+    if clean.is_ascii() {
+        clean
+    } else {
+        format!("=?UTF-8?B?{}?=", BASE64.encode(clean.as_bytes()))
+    }
+}
+
 fn dot_stuff_body(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 32);
     for line in body.replace("\r\n", "\n").split('\n') {
@@ -359,7 +368,7 @@ pub async fn smtp_send_real(
         "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{}.\r\n",
         sanitize_header(from_addr),
         sanitize_header(to_addr),
-        sanitize_header(subject),
+        encode_rfc2047_header(subject),
         date_rfc2822,
         sanitize_header(message_id),
         dot_stuff_body(body),
@@ -579,10 +588,85 @@ pub async fn imap_poll_real(
                 subject
             },
             date,
-            body: body.trim().to_string(),
+            body: decode_email_body(&body),
         });
     }
 
     let _ = write_all_timed(reader.get_mut(), b"A999 LOGOUT\r\n").await;
     Ok(fetched)
+}
+
+fn decode_quoted_printable(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            if i + 2 < bytes.len() && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
+                i += 3;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            if i + 2 < bytes.len() {
+                if let (Some(hi), Some(lo)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    out.push(((hi << 4) | lo) as u8);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_email_body(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    // Extract first `text/plain` part when body is a MIME multipart payload.
+    let (transfer_enc, candidate) = if let Some(ct_pos) = normalized
+        .to_ascii_lowercase()
+        .find("content-type: text/plain")
+    {
+        let tail = &normalized[ct_pos..];
+        let (part_hdrs, part_rest) = match tail.find("\n\n") {
+            Some(sep) => (&tail[..sep], &tail[sep + 2..]),
+            None => ("", tail),
+        };
+        let enc = extract_header(part_hdrs, "Content-Transfer-Encoding").to_ascii_lowercase();
+        let mut lines = Vec::new();
+        for line in part_rest.lines() {
+            if line.starts_with("--") && line.len() > 6 {
+                break;
+            }
+            lines.push(line);
+        }
+        (enc, lines.join("\n"))
+    } else {
+        (String::new(), normalized)
+    };
+
+    let decoded = if transfer_enc.contains("base64") {
+        let compact: String = candidate.chars().filter(|c| !c.is_whitespace()).collect();
+        BASE64
+            .decode(compact.as_bytes())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or(candidate)
+    } else if transfer_enc.contains("quoted-printable")
+        || candidate.contains("=\n")
+        || candidate.contains("=C3=")
+        || candidate.contains("=C4=")
+        || candidate.contains("=C5=")
+    {
+        decode_quoted_printable(&candidate)
+    } else {
+        candidate
+    };
+    decoded.trim().to_string()
 }

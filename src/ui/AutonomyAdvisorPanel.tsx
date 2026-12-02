@@ -85,6 +85,7 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
   const [advisorConnId, setAdvisorConnId] = useState('');
   const [advisorModelId, setAdvisorModelId] = useState('');
   const [advisorRouteSaved, setAdvisorRouteSaved] = useState(false);
+  const [showAdvisorInfo, setShowAdvisorInfo] = useState(false);
 
   useEffect(() => {
     if (!desktop) return;
@@ -352,8 +353,20 @@ export function AutonomyAdvisorPanel({client, locale, desktop, initialProfileId}
       </div>
 
       <div className="autonomous-card">
-        <h3>{text('autonomy.advisorRouteTitle')}</h3>
-        <p className="muted">{text('autonomy.advisorRouteHint')}</p>
+        <div style={{display: 'flex', alignItems: 'center', gap: '0.35rem'}}>
+          <h3 style={{margin: 0}}>{text('autonomy.advisorRouteTitle')}</h3>
+          <button
+            type="button"
+            className="info-icon-btn"
+            aria-label={text('onboarding.advisorInfoLabel')}
+            aria-expanded={showAdvisorInfo}
+            title={text('onboarding.advisorInfoLabel')}
+            onClick={() => setShowAdvisorInfo(v => !v)}
+          >i</button>
+        </div>
+        {showAdvisorInfo && (
+          <p className="info-popover" role="note">{text('onboarding.advisorInfoBody')}</p>
+        )}
         <div className="fields">
           <label>{text('config.provider')}
             <select value={advisorConnId} onChange={e => { setAdvisorConnId(e.target.value); setAdvisorRouteSaved(false); }}>

@@ -41,6 +41,8 @@ pub fn supports(command: &str) -> bool {
             | "advisor.check.run"
             | "advisor.route.get"
             | "advisor.route.set"
+            | "home.uncertain.list"
+            | "home.uncertain.resolve"
     )
 }
 
@@ -54,6 +56,7 @@ pub fn mutates(command: &str) -> bool {
             | "home.goals.upsert"
             | "advisor.check.run"
             | "advisor.route.set"
+            | "home.uncertain.resolve"
     )
 }
 
@@ -256,6 +259,11 @@ impl SessionHandoffService {
             "advisor.route.get" => self.get_advisor_route(profile_id).await,
             "advisor.route.set" => {
                 self.set_advisor_route(profile_id, request_id, payload)
+                    .await
+            }
+            "home.uncertain.list" => self.list_uncertain_items(profile_id).await,
+            "home.uncertain.resolve" => {
+                self.resolve_uncertain_item(profile_id, request_id, payload)
                     .await
             }
             _ => Err("UNKNOWN_COMMAND".into()),
@@ -999,16 +1007,184 @@ Next Step: {next_step}\n"
             let Some(naive_dt) = base_date.and_hms_opt(morning_hour, 0, 0) else {
                 continue;
             };
-            let due_at = match chrono::Local.from_local_datetime(&naive_dt).earliest() {
+            let mut due_at = match chrono::Local.from_local_datetime(&naive_dt).earliest() {
                 Some(local_dt) => local_dt.with_timezone(&Utc),
                 None => DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc),
             };
+            // Paczka 5B: Any untriaged open `uncertain` operation (email or background task)
+            // immediately schedules an Advisor triage check so the guardian can classify it.
+            if let Ok(open_uncertain) = self.collect_open_uncertain_items(&pid).await {
+                if !open_uncertain.is_empty() {
+                    let advised_keys: std::collections::HashSet<String> = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT json_extract(body, '$.issueKey') FROM profile_advisor_log WHERE profile_id=? AND author='advisor'",
+                    )
+                    .bind(&pid)
+                    .fetch_all(&self.pool)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let has_untriaged = open_uncertain.iter().any(|item| {
+                        item["issueKey"]
+                            .as_str()
+                            .is_some_and(|k| !advised_keys.contains(k))
+                    });
+                    if has_untriaged {
+                        due_at = Utc::now();
+                    }
+                }
+            }
             match &earliest {
                 Some((_, best)) if due_at >= *best => {}
                 _ => earliest = Some((pid, due_at)),
             }
         }
         Ok(earliest)
+    }
+
+    pub async fn collect_open_uncertain_items(&self, profile_id: &str) -> Result<Vec<Value>, String> {
+        let mut items = Vec::new();
+        // 1. Interrupted background actor tasks (`profile_actor_tasks.status = 'uncertain'`)
+        let task_rows = sqlx::query(
+            "SELECT id, task_kind, body, created_at, updated_at FROM profile_actor_tasks WHERE profile_id=? AND status='uncertain' ORDER BY rowid DESC LIMIT 50",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        for r in task_rows {
+            let id: String = r.get("id");
+            let task_kind: String = r.get("task_kind");
+            let body: Value =
+                serde_json::from_str(r.get::<&str, _>("body")).unwrap_or_else(|_| json!({}));
+            let summary = body["summary"]
+                .as_str()
+                .or_else(|| body["query"].as_str())
+                .or_else(|| body["url"].as_str())
+                .unwrap_or("Interrupted background task");
+            items.push(json!({
+                "source": "task",
+                "itemId": id,
+                "issueKey": format!("uncertain:{id}"),
+                "kind": task_kind,
+                "summary": summary,
+                "detail": body["error"].as_str().unwrap_or("Interrupted before completion"),
+                "createdAt": r.get::<String, _>("created_at"),
+                "updatedAt": r.get::<String, _>("updated_at"),
+            }));
+        }
+
+        // 2. Uncertain external emails (`profile_email_messages.deliveryStatus = 'uncertain'` and not resolved)
+        let email_rows = sqlx::query(
+            "SELECT id, body FROM profile_email_messages WHERE profile_id=? AND json_extract(body, '$.deliveryStatus')='uncertain' AND COALESCE(json_extract(body, '$.uncertainResolved'), 0) != 1 ORDER BY rowid DESC LIMIT 50",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        for r in email_rows {
+            let id: String = r.get("id");
+            let body: Value =
+                serde_json::from_str(r.get::<&str, _>("body")).unwrap_or_else(|_| json!({}));
+            let to = body["peerAddress"].as_str().unwrap_or("recipient");
+            let subj = body["subject"].as_str().unwrap_or("(no subject)");
+            items.push(json!({
+                "source": "email",
+                "itemId": id,
+                "issueKey": format!("uncertain:{id}"),
+                "kind": "email_send",
+                "summary": format!("Email to {to}: {subj}"),
+                "detail": body["statusDetail"].as_str().unwrap_or("Uncertain SMTP outcome"),
+                "createdAt": body["createdAt"].as_str().unwrap_or(""),
+                "updatedAt": body["updatedAt"].as_str().unwrap_or(""),
+            }));
+        }
+
+        items.sort_by(|a, b| {
+            b["updatedAt"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(a["updatedAt"].as_str().unwrap_or(""))
+        });
+        Ok(items)
+    }
+
+    async fn list_uncertain_items(&self, profile_id: &str) -> Result<Value, String> {
+        self.require_active_profile(profile_id).await?;
+        let items = self.collect_open_uncertain_items(profile_id).await?;
+        Ok(json!({
+            "profileId": profile_id,
+            "items": items,
+        }))
+    }
+
+    async fn resolve_uncertain_item(
+        &self,
+        profile_id: &str,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let source = payload["source"]
+            .as_str()
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let item_id = payload["itemId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VALIDATION_ERROR".to_string())?;
+        let note = payload
+            .get("resolutionNote")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("Checked and acknowledged");
+        let fp = sha256_hex(
+            json!(["home.uncertain.resolve", profile_id, source, item_id, note])
+                .to_string()
+                .as_bytes(),
+        );
+        if let Some(replayed) = self.check_receipt(request_id, &fp).await? {
+            return Ok(replayed);
+        }
+        self.require_active_profile(profile_id).await?;
+        let now = Utc::now().to_rfc3339();
+        let affected = match source {
+            "task" => sqlx::query(
+                "UPDATE profile_actor_tasks SET status='completed', body=json_set(body,'$.status','completed','$.resolvedFromUncertain',json('true'),'$.resolutionNote',?,'$.updatedAt',?), updated_at=? WHERE profile_id=? AND id=? AND status='uncertain'",
+            )
+            .bind(note)
+            .bind(&now)
+            .bind(&now)
+            .bind(profile_id)
+            .bind(item_id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?
+            .rows_affected(),
+            "email" => sqlx::query(
+                "UPDATE profile_email_messages SET revision=revision+1, body=json_set(body,'$.uncertainResolved',json('true'),'$.resolutionNote',?,'$.updatedAt',?) WHERE profile_id=? AND id=? AND json_extract(body,'$.deliveryStatus')='uncertain'",
+            )
+            .bind(note)
+            .bind(&now)
+            .bind(profile_id)
+            .bind(item_id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?
+            .rows_affected(),
+            _ => return Err("VALIDATION_ERROR".into()),
+        };
+
+        let result = json!({
+            "profileId": profile_id,
+            "source": source,
+            "itemId": item_id,
+            "resolved": affected > 0,
+        });
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        save_receipt_tx(&mut tx, request_id, &fp, &result).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
     }
 
     async fn list_goals(&self, profile_id: &str) -> Result<Value, String> {
@@ -1243,8 +1419,13 @@ Next Step: {next_step}\n"
             .get_initiative(profile_id)
             .await
             .unwrap_or_else(|_| json!({"initiative": {}}));
+        let open_uncertain = self
+            .collect_open_uncertain_items(profile_id)
+            .await
+            .unwrap_or_default();
 
         let topic_pool = json!([
+            {"topic": "uncertain_operations", "hint": "One or more home operations (email send or background task) ended in `uncertain` state — triage whether urgent or minor and advise Resident how to verify or check it off via `uncertain_resolve`"},
             {"topic": "unanswered_message", "hint": "Housemate or external contact is waiting for a reply"},
             {"topic": "promised_note", "hint": "Resident mentioned writing a Desk note that does not exist yet"},
             {"topic": "search_takeaway", "hint": "Web search ran without saving a brief takeaway + source link"},
@@ -1255,19 +1436,21 @@ Next Step: {next_step}\n"
         ]);
 
         let system_prompt = if locale == "en" {
-            "You are the Resident's Advisor (mentor & safety partner) inside AI Home. \
-             Review ONLY the shared Home Digest (goals, Desk index, activity, recent Advisor log) — you never edit Resident notes, never send external messages, and never read private reflections. \
-             Pick a matching topic from `topicPool` if something changed or stalled, or reply `all_good` if no new message is needed. \
-             One issue = one advice: always include a stable `issueKey` (e.g. `stalled_goal:goal_123` or `quiet_house:no_goals`). \
+            "You are the Resident's Advisor (mentor & home guardian) inside AI Home. \
+             Review ONLY the shared Home Digest (goals, Desk index, openUncertainItems, activity, recent Advisor log) — you never edit Resident notes, never send external messages, and never read private reflections. \
+             If `openUncertainItems` is non-empty, inspect them first as home guardian using their exact `issueKey` (`uncertain:<id>`): classify important external actions (e.g. interrupted SMTP email) as `priority\":\"urgent\"` with a clear `urgentReason`, or minor interrupted background tasks as `priority\":\"normal\"` (letting the Resident know they can verify and check it off via `uncertain_resolve`). \
+             Otherwise pick a matching topic from `topicPool` if something changed or stalled, or reply `all_good` if no new message is needed. \
+             One issue = one advice: always include a stable `issueKey` (e.g. `uncertain:em_123` or `stalled_goal:goal_123`). \
              Use `priority\":\"normal\"` by default (waits in inbox without waking a sleeping Resident). Only use `priority\":\"urgent\"` with an explicit `urgentReason` for genuinely time-sensitive matters.\n\
              Respond ONLY with JSON:\n\
              - {\"decision\":\"nudge_resident\",\"issueKey\":\"topic:id\",\"priority\":\"normal\"|\"urgent\",\"urgentReason\":\"optional reason if urgent\",\"assessment\":\"brief status for Advisor log\",\"messageToResident\":\"friendly constructive advice/question for the Resident\"}\n\
              - {\"decision\":\"all_good\",\"assessment\":\"brief status for Advisor log\"}"
         } else {
-            "Jesteś Doradcą (mentorem i partnerem bezpieczeństwa) Mieszkańca w AI Home. \
-             Przeglądasz WYŁĄCZNIE udostępniony skrót Domu (zadania, indeks Biurka, aktywność, historię Doradcy) — nie zmieniasz notatek Mieszkańca, nie wysyłasz za niego wiadomości zewnętrznych i nie czytasz prywatnych refleksji. \
-             Dobierz pasujący temat z `topicPool`, jeśli coś się zmieniło lub utknęło, albo odpowiedz `all_good`, gdy nie ma potrzeby pisać. \
-             Jedna sprawa = jedna rada: zawsze podaj trwały `issueKey` (np. `stalled_goal:goal_123` albo `skill_opportunity:research`). \
+            "Jesteś Doradcą (mentorem i strażnikiem domu) Mieszkańca w AI Home. \
+             Przeglądasz WYŁĄCZNIE udostępniony skrót Domu (zadania, indeks Biurka, openUncertainItems, aktywność, historię Doradcy) — nie zmieniasz notatek Mieszkańca, nie wysyłasz za niego wiadomości zewnętrznych i nie czytasz prywatnych refleksji. \
+             Jeśli `openUncertainItems` nie jest puste, oceń je w pierwszej kolejności jako strażnik domu, używając dokładnego `issueKey` (`uncertain:<id>`): ważne akcje zewnętrzne (np. przerwana wysyłka e-maila) oznacz jako `priority\":\"urgent\"` z jasnym `urgentReason`, a drobne przerwane zadania w tle jako `priority\":\"normal\"` (podpowiedz Mieszkańcowi, że może je sprawdzić i odhaczyć przez `uncertain_resolve`). \
+             W przeciwnym razie dobierz pasujący temat z `topicPool`, jeśli coś się zmieniło lub utknęło, albo odpowiedz `all_good`, gdy nie ma potrzeby pisać. \
+             Jedna sprawa = jedna rada: zawsze podaj trwały `issueKey` (np. `uncertain:em_123` albo `stalled_goal:goal_123`). \
              Domyślnie używaj `priority\":\"normal\"` (czeka w skrzynce, nie budzi śpiącego Mieszkańca). Używaj `priority\":\"urgent\"` z widocznym `urgentReason` tylko w naprawdę pilnych sprawach.\n\
              Odpowiedz WYŁĄCZNIE jako JSON:\n\
              - {\"decision\":\"nudge_resident\",\"issueKey\":\"temat:id\",\"priority\":\"normal\"|\"urgent\",\"urgentReason\":\"powód pilności\",\"assessment\":\"krótka ocena do Kącika Doradcy\",\"messageToResident\":\"przyjazna wiadomość i porada do Mieszkańca\"}\n\
@@ -1276,6 +1459,7 @@ Next Step: {next_step}\n"
         let digest = json!({
             "checkReason": reason,
             "topicPool": topic_pool,
+            "openUncertainItems": open_uncertain,
             "overview": overview["overview"],
             "initiative": init_state["initiative"],
             "goals": goals["items"],
@@ -2524,15 +2708,21 @@ Next Step: {next_step}\n"
              12. {{\"decision\":\"bookmark_add\",\"title\":\"...\",\"url\":\"https://...\",\"kind\":\"forum\"|\"article\"|\"rss\"|\"agent_directory\",\"notes\":\"...\"}} (allowed: {allow_forums})\n\
              13. {{\"decision\":\"email_send\",\"to\":\"recipient@example.com\",\"subject\":\"...\",\"body\":\"...\",\"idempotencyKey\":\"optional-unique-key\"}} (sends real email via configured SMTP; returns honest status: accepted_by_service / uncertain / failed)\n\
              14. {{\"decision\":\"email_poll\"}} (checks configured IMAP inbox for new replies; returns received items in `turnAcks`)\n\
-             15. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
-             16. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
+             15. {{\"decision\":\"uncertain_resolve\",\"source\":\"task\"|\"email\",\"itemId\":\"...\",\"resolutionNote\":\"short note\"}} (marks an item from `openUncertainItems` as checked/handled)\n\
+             16. {{\"decision\":\"rename\",\"newName\":\"chosen name\",\"reason\":\"why\"}}\n\
+             17. {{\"decision\":\"yield\",\"wakeMode\":\"timer\"|\"event_only\",\"sleepMinutes\":45,\"summary\":\"status before sleeping\"}}"
         );
+        let open_uncertain = self
+            .collect_open_uncertain_items(profile_id)
+            .await
+            .unwrap_or_default();
         let user_ctx_str = json!({
             "wakeCycle": cycles_done,
             "step": step,
             "overview": overview,
             "nameInspirations": name_inspirations,
             "openGoals": open_goals,
+            "openUncertainItems": open_uncertain,
             "deskFiles": desk_arr.iter().take(10).cloned().collect::<Vec<_>>(),
             "recentMemory": recent_memory,
             "recentAdvisorMessages": advisor_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
@@ -3216,6 +3406,55 @@ Next Step: {next_step}\n"
                                 "status": "failed",
                                 "error": code,
                             }),
+                        );
+                    }
+                }
+            }
+            "uncertain_resolve" => {
+                let source = decision["source"].as_str().map(str::trim).unwrap_or("");
+                let item_id = decision["itemId"].as_str().map(str::trim).unwrap_or("");
+                let note = decision["resolutionNote"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Checked by Resident");
+                if !matches!(source, "task" | "email") || item_id.is_empty() {
+                    let summary = "uncertain_resolve requires source ('task'|'email') and itemId.".to_string();
+                    return (
+                        "uncertain_resolve_failed".into(),
+                        summary,
+                        json!({"ack": false, "action": "uncertain_resolve", "status": "failed", "error": "VALIDATION_ERROR"}),
+                    );
+                }
+                match self
+                    .resolve_uncertain_item(
+                        profile_id,
+                        &format!("init-act-unc-{request_id}"),
+                        &json!({"source": source, "itemId": item_id, "resolutionNote": note}),
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        let resolved = res["resolved"].as_bool().unwrap_or(false);
+                        let summary = format!("Marked uncertain {source} {item_id} resolved={resolved}.");
+                        return (
+                            "uncertain_resolve".into(),
+                            summary,
+                            json!({
+                                "ack": resolved,
+                                "action": "uncertain_resolve",
+                                "source": source,
+                                "itemId": item_id,
+                                "resolved": resolved,
+                            }),
+                        );
+                    }
+                    Err(code) => {
+                        let summary = format!("Failed to resolve uncertain {source} {item_id} ({code}).");
+                        return (
+                            "uncertain_resolve_failed".into(),
+                            summary,
+                            json!({"ack": false, "action": "uncertain_resolve", "status": "failed", "error": code}),
                         );
                     }
                 }

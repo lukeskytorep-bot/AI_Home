@@ -328,6 +328,48 @@
         "required": ["profileId", "route"],
         "additionalProperties": false
       }
+    },
+    "home.uncertain.list": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "items": {"type": "array"}
+        },
+        "required": ["profileId", "items"],
+        "additionalProperties": false
+      }
+    },
+    "home.uncertain.resolve": {
+      "mutates": true,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "source": {"enum": ["task", "email"]},
+          "itemId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "resolutionNote": {"type": "string", "maxLength": 512}
+        },
+        "required": ["source", "itemId"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "profileId": {"type": "string", "minLength": 1},
+          "source": {"enum": ["task", "email"]},
+          "itemId": {"type": "string", "minLength": 1},
+          "resolved": {"type": "boolean"}
+        },
+        "required": ["profileId", "source", "itemId", "resolved"],
+        "additionalProperties": false
+      }
     }
   }
 }

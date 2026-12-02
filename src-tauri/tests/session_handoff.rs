@@ -1572,6 +1572,163 @@ async fn paczka4_advisor_deduplication_across_restart_and_normal_vs_urgent_prior
     );
 }
 
+#[tokio::test]
+async fn paczka5b_advisor_triages_uncertain_items_and_resolves_them() {
+    let dir = TempDir::new("p5b-uncertain");
+    let db = dir.path().join("ai-home.db");
+    let store = Store::open(&db).await.unwrap();
+    let pool = store.pool.clone();
+    let vault = Vault::with_backend(Arc::new(MemVault::default()));
+    let app = Application::with_vault(store, vault.clone());
+
+    let prof = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-prof",
+            "command": "profile.create",
+            "payload": {"displayName": "Lira"}
+        }))
+        .await;
+    assert_eq!(prof.response["ok"], true, "{}", prof.response);
+    let pid = prof.response["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Enable initiative with today's morning check already completed (so only uncertain triage would make Advisor due now).
+    let set_init = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-init",
+            "profileId": pid,
+            "command": "home.initiative.set",
+            "payload": {"selfInitiativeEnabled": true, "preferredIntervalMinutes": 45}
+        }))
+        .await;
+    assert_eq!(set_init.response["ok"], true);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    sqlx::query("UPDATE profile_home_initiative SET body=json_set(body,'$.lastAdvisorCheckDate',?) WHERE profile_id=?")
+        .bind(&today)
+        .bind(&pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Seed 1 uncertain background task + 1 uncertain email message.
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO profile_actor_tasks(profile_id, id, status, task_kind, body, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+    )
+    .bind(&pid)
+    .bind("task_unc_1")
+    .bind("uncertain")
+    .bind("web_search")
+    .bind(json!({"status": "uncertain", "query": "rust async smtp"}).to_string())
+    .bind(&now)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO profile_email_messages(profile_id, id, revision, body) VALUES(?,?,2,?)",
+    )
+    .bind(&pid)
+    .bind("em_unc_1")
+    .bind(
+        json!({
+            "id": "em_unc_1",
+            "profileId": pid,
+            "direction": "outbound",
+            "peerAddress": "friend@example.com",
+            "subject": "Hello",
+            "body": "Hi there",
+            "deliveryStatus": "uncertain",
+            "statusDetail": "Connection dropped after DATA dot",
+            "createdAt": now,
+            "updatedAt": now
+        })
+        .to_string(),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. home.uncertain.list returns both items!
+    let list_res = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-list1",
+            "profileId": pid,
+            "command": "home.uncertain.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(list_res.response["ok"], true, "{}", list_res.response);
+    let items = list_res.response["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+
+    // 2. next_due_advisor_check immediately marks profile due for Advisor triage (even though today's morning check already ran)!
+    let svc = ai_home::session_handoff::SessionHandoffService::new(
+        pool.clone(),
+        vault.clone(),
+        Some(db.clone()),
+    );
+    let due = svc.next_due_advisor_check().await.unwrap().unwrap();
+    assert_eq!(due.0, pid);
+    assert!(
+        due.1 <= chrono::Utc::now() + chrono::Duration::seconds(5),
+        "Untriaged uncertain item must immediately schedule Advisor check!"
+    );
+
+    // 3. Resolve both uncertain items via home.uncertain.resolve.
+    let res_task = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-res-task",
+            "profileId": pid,
+            "command": "home.uncertain.resolve",
+            "payload": {"source": "task", "itemId": "task_unc_1", "resolutionNote": "Retried search"}
+        }))
+        .await;
+    assert_eq!(res_task.response["ok"], true);
+    assert_eq!(res_task.response["result"]["resolved"], true);
+
+    let res_email = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-res-email",
+            "profileId": pid,
+            "command": "home.uncertain.resolve",
+            "payload": {"source": "email", "itemId": "em_unc_1", "resolutionNote": "Confirmed received by friend"}
+        }))
+        .await;
+    assert_eq!(res_email.response["ok"], true);
+    assert_eq!(res_email.response["result"]["resolved"], true);
+
+    // 4. home.uncertain.list is now empty, while email deliveryStatus stays honestly "uncertain"!
+    let list_after = app
+        .dispatch(json!({
+            "contractVersion": 1,
+            "requestId": "req-p5b-list2",
+            "profileId": pid,
+            "command": "home.uncertain.list",
+            "payload": {}
+        }))
+        .await;
+    assert_eq!(list_after.response["result"]["items"].as_array().unwrap().len(), 0);
+
+    let email_status: String = sqlx::query_scalar(
+        "SELECT json_extract(body, '$.deliveryStatus') FROM profile_email_messages WHERE profile_id=? AND id='em_unc_1'",
+    )
+    .bind(&pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(email_status, "uncertain", "Resolving must never fabricate accepted_by_service!");
+}
+
+
 
 
 

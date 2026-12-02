@@ -104,6 +104,16 @@ interface EmailMessageItem {
   createdAt: string;
 }
 
+interface UncertainItem {
+  source: 'task' | 'email';
+  itemId: string;
+  issueKey: string;
+  kind: string;
+  summary: string;
+  detail: string;
+  updatedAt: string;
+}
+
 type HomeTab = 'timeline' | 'board' | 'goals' | 'advisor' | 'desk' | 'bookmarks' | 'continuity';
 
 export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
@@ -124,6 +134,8 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [goals, setGoals] = useState<ResidentGoalItem[]>([]);
   const [advisorLog, setAdvisorLog] = useState<AdvisorLogItem[]>([]);
   const [emailMessages, setEmailMessages] = useState<EmailMessageItem[]>([]);
+  const [uncertainItems, setUncertainItems] = useState<UncertainItem[]>([]);
+  const [showUncertain, setShowUncertain] = useState(false);
   const [desk, setDesk] = useState<DeskFile[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [ctxStatus, setCtxStatus] = useState<ContextStatusView | null>(null);
@@ -196,18 +208,43 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       // Optional UX-8 commands in older mocks.
     }
     try {
-      const [goalsRes, advRes, emRes] = await Promise.all([
+      const [goalsRes, advRes, emRes, uncRes] = await Promise.all([
         client.call<{items: ResidentGoalItem[]}>('home.goals.list', {}, undefined, pid),
         client.call<{items: AdvisorLogItem[]}>('advisor.log.list', {}, undefined, pid),
         client.call<{items: EmailMessageItem[]}>('email.message.list', {}, undefined, pid),
+        client.call<{items: UncertainItem[]}>('home.uncertain.list', {}, undefined, pid),
       ]);
       if (goalsRes.ok) setGoals(goalsRes.result.items);
       if (advRes.ok) setAdvisorLog(advRes.result.items);
       if (emRes.ok) setEmailMessages(emRes.result.items);
+      if (uncRes.ok) setUncertainItems(uncRes.result.items);
     } catch {
       // Optional UX-11 / Paczka 5 commands in older mocks.
     }
   }, [client, desktop]);
+
+  async function resolveUncertain(item: UncertainItem) {
+    if (!profileId || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await client.call('home.uncertain.resolve', {
+        source: item.source,
+        itemId: item.itemId,
+      }, undefined, profileId);
+      if (!r.ok) {
+        setError(r.error.messageKey);
+      } else {
+        setNotice(text('uncertain.resolvedNotice'));
+        await loadAll(profileId);
+      }
+    } catch {
+      setError('error.transport');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function updateInitiative(nextEnabled: boolean, nextMinutes = pulseMinutes) {
     if (!profileId || busy) return;
@@ -554,6 +591,34 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
 
       {error && <div role="alert" className="error">{text(error)}</div>}
       {notice && <div role="status" className="saved">{notice}</div>}
+      {uncertainItems.length > 0 && (
+        <div className="panel-card" style={{marginTop: '0.5rem', padding: '0.6rem 0.85rem'}}>
+          <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'}}>
+            <span>
+              <strong>{text('uncertain.badge')} ({uncertainItems.length})</strong>{' '}
+              <span className="muted" style={{fontSize: '0.85rem'}}>— {text('uncertain.hint')}</span>
+            </span>
+            <button type="button" onClick={() => setShowUncertain(v => !v)}>
+              {showUncertain ? '▲' : '▼'}
+            </button>
+          </div>
+          {showUncertain && (
+            <ul className="compact-list" style={{marginTop: '0.5rem'}}>
+              {uncertainItems.map(item => (
+                <li key={item.issueKey} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap'}}>
+                  <span>
+                    <strong>[{item.kind}]</strong> {item.summary}{' '}
+                    <span className="muted">({item.detail})</span>
+                  </span>
+                  <button type="button" disabled={busy} onClick={() => void resolveUncertain(item)}>
+                    {text('uncertain.resolveBtn')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <div className="settings-tabs" role="tablist" aria-label={text('homelife.title')} style={{marginTop: '0.75rem'}}>
         <button type="button" role="tab" aria-selected={tab === 'timeline'} className={'settings-tab' + (tab === 'timeline' ? ' active' : '')} onClick={() => setTab('timeline')}>

@@ -1027,6 +1027,19 @@
     "channels.emailSendTo": "Recipient email",
     "channels.emailSendSubject": "Subject",
     "channels.emailSendBody": "Message",
-    "channels.emailSendBtn": "Send email (SMTP)"
+    "channels.emailSendBtn": "Send email (SMTP)",
+    "onboarding.advisorInfoLabel": "What is the Advisor and why is it a separate model?",
+    "onboarding.advisorInfoBody": "The Advisor is an independent second model that answers your Resident's questions, reviews home activity, and leaves calm observations. Because it uses a separate model, it provides a second perspective without taking over the Resident's decisions, editing its notes, or sending messages on its behalf.",
+    "email.setupInfoLabel": "How to set up an Email account (IMAP / SMTP & App Password)",
+    "email.setupInfoIntro": "Any standard mailbox with IMAP + SMTP works (no special AI email needed). Best practice: create a dedicated inbox just for your Resident, enable 2FA, and generate an App Password instead of your main login password.",
+    "email.setupInfoGmail": "Gmail — IMAP: imap.gmail.com · SMTP: smtp.gmail.com (or :587) → First turn on 2-Step Verification, then open myaccount.google.com/apppasswords (or search 'App passwords' in Google Account) to create a 16-character App Password.",
+    "email.setupInfoIcloud": "iCloud Mail — IMAP: imap.mail.me.com · SMTP: smtp.mail.me.com:587 → Apple Account (account.apple.com) → Sign-In & Security → App-Specific Passwords.",
+    "email.setupInfoFastmail": "Fastmail — IMAP: imap.fastmail.com · SMTP: smtp.fastmail.com → Settings → Privacy & Security → Integrations → New App Password (IMAP + SMTP).",
+    "email.setupInfoZoho": "Zoho Mail — IMAP: imap.zoho.com · SMTP: smtp.zoho.com → Enable IMAP in Mail Settings → Zoho Account → Security → App Passwords.",
+    "email.setupInfoNote": "Note: Outlook.com / Microsoft 365 blocks password-based SMTP/IMAP (requires OAuth2), and free Proton Mail has no direct IMAP/SMTP without Proton Bridge.",
+    "uncertain.badge": "Uncertain items",
+    "uncertain.hint": "Operations that were interrupted before confirmation. Your Advisor reviews them automatically and marks urgent vs. minor items.",
+    "uncertain.resolveBtn": "Mark checked",
+    "uncertain.resolvedNotice": "Uncertain item marked as checked."
   }
 }

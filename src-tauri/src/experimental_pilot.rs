@@ -3280,7 +3280,7 @@ pub fn spawn_autonomous_wake_scheduler(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let pilot = AutonomousPilotService::system_with_vault(pool.clone(), vault.clone());
-        let initiative = crate::session_handoff::SessionHandoffService::new(pool, vault, db_path)
+        let initiative = crate::session_handoff::SessionHandoffService::new(pool.clone(), vault, db_path)
             .with_wake_notify(notify.clone());
         loop {
             if shutdown.load(Ordering::Relaxed) {
@@ -3334,18 +3334,34 @@ pub fn spawn_autonomous_wake_scheduler(
                                     })
                             }
                             WakeTarget::Initiative(pid, _) => {
+                                let app_locale: String = sqlx::query_scalar(
+                                    "SELECT COALESCE(json_extract(body, '$.locale'), 'en') FROM preferences WHERE id=1",
+                                )
+                                .fetch_optional(&pool)
+                                .await
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| "en".to_string());
                                 let req_id = format!("auto-init-{pid}-{}", Utc::now().timestamp_millis());
                                 let outcome = initiative
-                                    .run_initiative_cycle(&pid, &req_id, &json!({"force": false, "locale": "pl"}))
+                                    .run_initiative_cycle(&pid, &req_id, &json!({"force": false, "locale": app_locale}))
                                     .await
                                     .ok();
                                 outcome.is_none()
                                     || outcome.as_ref().is_some_and(|v| v["executed"].as_bool() != Some(true))
                             }
                             WakeTarget::Advisor(pid, _) => {
+                                let app_locale: String = sqlx::query_scalar(
+                                    "SELECT COALESCE(json_extract(body, '$.locale'), 'en') FROM preferences WHERE id=1",
+                                )
+                                .fetch_optional(&pool)
+                                .await
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| "en".to_string());
                                 let req_id = format!("auto-adv-{pid}-{}", Utc::now().timestamp_millis());
                                 let outcome = initiative
-                                    .run_advisor_check(&pid, &req_id, &json!({"reason": "morning_pulse", "locale": "pl"}))
+                                    .run_advisor_check(&pid, &req_id, &json!({"reason": "morning_pulse", "locale": app_locale}))
                                     .await
                                     .ok();
                                 outcome.is_none()

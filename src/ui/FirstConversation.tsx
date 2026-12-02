@@ -64,6 +64,8 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
   );
   const [fallbackSearchKey, setFallbackSearchKey] = useState('');
   const [showSearchHelp, setShowSearchHelp] = useState(false);
+  const [showAdvisorInfo, setShowAdvisorInfo] = useState(false);
+  const [showEmailInfo, setShowEmailInfo] = useState(false);
 
   const [preferredIntervalMinutes, setPreferredIntervalMinutes] = useState(String(initial?.preferredIntervalMinutes ?? 45));
   const [humanName, setHumanName] = useState(initial?.humanName ?? '');
@@ -446,7 +448,20 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
           </div>
 
           {models && <div className="book-section">
-            <strong>{text('onboarding.advisorSectionTitle')}</strong>
+            <div style={{display: 'flex', alignItems: 'center', gap: '0.35rem'}}>
+              <strong>{text('onboarding.advisorSectionTitle')}</strong>
+              <button
+                type="button"
+                className="info-icon-btn"
+                aria-label={text('onboarding.advisorInfoLabel')}
+                aria-expanded={showAdvisorInfo}
+                title={text('onboarding.advisorInfoLabel')}
+                onClick={() => setShowAdvisorInfo(v => !v)}
+              >i</button>
+            </div>
+            {showAdvisorInfo && (
+              <p className="info-popover" role="note">{text('onboarding.advisorInfoBody')}</p>
+            )}
             <label>{text('onboarding.advisorProvider')}
               <select value={advisorProvider} onChange={e => {
                 setAdvisorProvider(e.target.value);
@@ -484,9 +499,16 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
           </div>}
 
           <div className="book-section">
-            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'}}>
+            <div style={{display: 'flex', alignItems: 'center', gap: '0.35rem'}}>
               <strong>{text('websearch.onboardingTitle')}</strong>
-              <button type="button" onClick={() => setShowSearchHelp(v => !v)}>? {text('websearch.helpButton')}</button>
+              <button
+                type="button"
+                className="info-icon-btn"
+                aria-label={text('websearch.helpButton')}
+                aria-expanded={showSearchHelp}
+                title={text('websearch.helpButton')}
+                onClick={() => setShowSearchHelp(v => !v)}
+              >i</button>
             </div>
             <label>{text('websearch.primaryProvider')}
               <select value={primarySearchProvider} onChange={e => {
@@ -564,8 +586,31 @@ export function FirstConversation({client, locale, initial, onOpen, onCancel, on
         {page === 2 && <>
           <p className="muted">{text('onboarding.page2Subtitle')}</p>
           <div className="book-section">
-            <label>{text('onboarding.contactChannelLabel')}
-              <select value={contactChannel} onChange={e => setContactChannel(e.target.value as 'email')}>
+            <div style={{display: 'flex', alignItems: 'center', gap: '0.35rem'}}>
+              <strong>{text('onboarding.contactChannelLabel')}</strong>
+              <button
+                type="button"
+                className="info-icon-btn"
+                aria-label={text('email.setupInfoLabel')}
+                aria-expanded={showEmailInfo}
+                title={text('email.setupInfoLabel')}
+                onClick={() => setShowEmailInfo(v => !v)}
+              >i</button>
+            </div>
+            {showEmailInfo && (
+              <div className="info-popover" role="note">
+                <p style={{margin: '0 0 0.45rem'}}>{text('email.setupInfoIntro')}</p>
+                <ul style={{margin: '0 0 0.45rem', paddingLeft: '1.1rem', display: 'grid', gap: '0.25rem'}}>
+                  <li>{text('email.setupInfoGmail')}</li>
+                  <li>{text('email.setupInfoIcloud')}</li>
+                  <li>{text('email.setupInfoFastmail')}</li>
+                  <li>{text('email.setupInfoZoho')}</li>
+                </ul>
+                <p style={{margin: 0}}>{text('email.setupInfoNote')}</p>
+              </div>
+            )}
+            <label>
+              <select aria-label={text('onboarding.contactChannelLabel')} value={contactChannel} onChange={e => setContactChannel(e.target.value as 'email')}>
                 <option value="email">{text('onboarding.contactEmailOption')}</option>
               </select>
             </label>

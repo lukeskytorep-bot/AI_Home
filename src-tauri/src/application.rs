@@ -243,6 +243,10 @@ impl Application {
                             )
                             .await;
                         }
+                    } else if command == "email.message.send"
+                        && result["message"]["deliveryStatus"].as_str() == Some("uncertain")
+                    {
+                        self.wake_notify.notify_one();
                     }
                     Dispatch { response: success(r, result), event: None }
                 }
@@ -345,6 +349,8 @@ impl Application {
                 | "advisor.check.run"
                 | "advisor.route.get"
                 | "advisor.route.set"
+                | "home.uncertain.list"
+                | "home.uncertain.resolve"
         ) {
             let sh = crate::session_handoff::SessionHandoffService::new(
                 self.store.pool.clone(),
