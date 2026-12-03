@@ -596,6 +596,14 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
             .await
             .map_err(storage)?;
 
+        if author == "human" {
+            crate::actor_queue::enqueue(
+                &mut tx, profile_id, "human_board_note", "human", &id,
+                &body_text.chars().take(200).collect::<String>(),
+                &json!({"noteId":id, "body":body_text}),
+            ).await.map_err(storage)?;
+        }
+
         // If resident replied to a human note, mark the human note as replied.
         if author == "resident" {
             if let Some(parent_id) = reply_to {

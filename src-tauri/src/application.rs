@@ -48,7 +48,11 @@ impl Application {
         self.store.pool.close().await;
     }
     pub async fn dispatch(&self,r:Value)->Dispatch{
-        let _guard=self.gate.lock().await;
+        let _guard=if r["command"]=="home.initiative.run_cycle" {
+            None
+        } else {
+            Some(self.gate.lock().await)
+        };
         match self.execute(&r).await{Ok(d)=>d,Err(_)=>Dispatch{response:error(&r,"STORAGE_ERROR"),event:None}}
     }
     async fn execute(&self,r:&Value)->Result<Dispatch,sqlx::Error>{
@@ -204,47 +208,8 @@ impl Application {
             );
             return Ok(match channels.dispatch(r).await {
                 Ok(result) => {
-                    if command == "a2a.message.receive" {
-                        if let Some(pid) = r["profileId"].as_str() {
-                            let from = r["payload"]["senderDid"].as_str().unwrap_or("peer");
-                            let body = r["payload"]["body"].as_str().unwrap_or("New A2A message");
-                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
-                                &self.store.pool,
-                                Some(&self.wake_notify),
-                                pid,
-                                "a2a_message",
-                                from,
-                                &body.chars().take(200).collect::<String>(),
-                                json!({"fromDid": from}),
-                            )
-                            .await;
-                        }
-                    } else if command == "email.message.poll"
-                        && result["newCount"].as_u64().unwrap_or(0) > 0
-                    {
-                        if let Some(pid) = r["profileId"].as_str() {
-                            let new_count = result["newCount"].as_u64().unwrap_or(0);
-                            let first = result["items"].as_array().and_then(|a| a.first());
-                            let from = first
-                                .and_then(|m| m["peerAddress"].as_str())
-                                .unwrap_or("email");
-                            let subj = first
-                                .and_then(|m| m["subject"].as_str())
-                                .unwrap_or("New email");
-                            let summary = format!("New email ({new_count}): {subj}");
-                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
-                                &self.store.pool,
-                                Some(&self.wake_notify),
-                                pid,
-                                "email_message",
-                                from,
-                                &summary.chars().take(200).collect::<String>(),
-                                json!({"from": from, "newCount": new_count}),
-                            )
-                            .await;
-                        }
-                    } else if command == "email.message.send"
-                        && result["message"]["deliveryStatus"].as_str() == Some("uncertain")
+                    if matches!(command, "a2a.message.receive" | "email.message.poll" | "email.account.save")
+                        || (command == "email.message.send" && result["message"]["deliveryStatus"] == "uncertain")
                     {
                         self.wake_notify.notify_one();
                     }
@@ -313,20 +278,8 @@ impl Application {
             );
             return Ok(match hl.dispatch(r).await {
                 Ok(result) => {
-                    if command == "home.board.post" && r["payload"]["author"].as_str() == Some("human") {
-                        if let Some(pid) = r["profileId"].as_str() {
-                            let body = r["payload"]["body"].as_str().unwrap_or("New note from human");
-                            crate::session_handoff::SessionHandoffService::enqueue_system_event(
-                                &self.store.pool,
-                                Some(&self.wake_notify),
-                                pid,
-                                "human_board_note",
-                                "human",
-                                &body.chars().take(200).collect::<String>(),
-                                json!({"noteId": result["note"]["id"]}),
-                            )
-                            .await;
-                        }
+                    if command == "home.board.post" {
+                        self.wake_notify.notify_one();
                     }
                     Dispatch { response: success(r, result), event: None }
                 }

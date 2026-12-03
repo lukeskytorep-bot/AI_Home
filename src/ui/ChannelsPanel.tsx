@@ -33,6 +33,9 @@ interface EmailAccountView {
   hasCredential: boolean;
   allowSend: boolean;
   enabled: boolean;
+  lastReceiveAt?: string;
+  lastReceiveStatus?: string;
+  lastReceiveError?: string;
 }
 
 interface EmailMessageView {
@@ -67,6 +70,7 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
   const [a2aSubject, setA2aSubject] = useState('');
   const [a2aBody, setA2aBody] = useState('');
 
+  const [editingAccount, setEditingAccount] = useState<EmailAccountView>();
   const [mailLabel, setMailLabel] = useState('');
   const [mailAddr, setMailAddr] = useState('');
   const [imapHost, setImapHost] = useState('');
@@ -98,8 +102,32 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
   }, [client, desktop]);
 
   useEffect(() => {
+    setEditingAccount(undefined);
+    setEmails([]);
+    setMailLabel('');
+    setMailAddr('');
+    setImapHost('');
+    setSmtpHost('');
+    setAllowSend(false);
+    if (mailPassRef.current) mailPassRef.current.value = '';
     if (desktop && profileId) void loadAll(profileId);
   }, [desktop, profileId, loadAll]);
+
+  useEffect(()=>{
+    if(!desktop||!profileId)return;
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function refreshAccounts(){
+      try {
+        const response=await client.call<{items:EmailAccountView[]}>('email.account.list',{},undefined,profileId);
+        if(active&&response.ok)setEmails(response.result.items);
+      } finally {
+        if(active)timer=setTimeout(()=>void refreshAccounts().catch(()=>{}),5000);
+      }
+    }
+    timer=setTimeout(()=>void refreshAccounts().catch(()=>{}),5000);
+    return()=>{active=false;clearTimeout(timer);};
+  },[client,desktop,profileId]);
 
   async function createPassport() {
     if (!profileId || busy) return;
@@ -164,7 +192,8 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
         imapHost: imapHost.trim(),
         smtpHost: smtpHost.trim(),
         allowSend,
-        enabled: true,
+        enabled: editingAccount?.enabled ?? true,
+        ...(editingAccount ? {accountId: editingAccount.id} : {}),
       };
       if (secret) payload.appPassword = secret;
       const r = await client.call('email.account.save', payload, undefined, profileId);
@@ -172,6 +201,7 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
         setError(r.error.messageKey);
       } else {
         if (mailPassRef.current) mailPassRef.current.value = '';
+        setEditingAccount(undefined);
         setMailLabel('');
         setMailAddr('');
         setImapHost('');
@@ -371,13 +401,23 @@ export function ChannelsPanel({client, locale, desktop, profileId}: {
           <span>{text('channels.emailAllowSend')}</span>
         </label>
         <button type="submit" disabled={busy || !mailLabel.trim() || !mailAddr.trim() || !imapHost.trim() || !smtpHost.trim()}>
-          {text('channels.emailAdd')}
+          {text(editingAccount?'channels.emailSave':'channels.emailAdd')}
         </button>
+        {editingAccount&&<button type="button" disabled={busy} onClick={()=>{setEditingAccount(undefined);setMailLabel('');setMailAddr('');setImapHost('');setSmtpHost('');setAllowSend(false);if(mailPassRef.current)mailPassRef.current.value='';}}>{text('channels.emailCancelEdit')}</button>}
       </form>
       {emails.length > 0 && <ul className="autonomous-compact-list">
         {emails.map(acc => <li key={acc.id} className="autonomous-card">
           <div><strong>{acc.label}</strong> · <code>{acc.address}</code> · {acc.allowSend ? 'SMTP' : 'Read-only'}</div>
+          {acc.lastReceiveStatus&&<p role="status">{text(acc.lastReceiveStatus==='checked'?'channels.emailChecked':'channels.emailCheckFailed')}
+            {acc.lastReceiveAt&&<> · {new Date(acc.lastReceiveAt).toLocaleString(locale)}</>}
+            {acc.lastReceiveError&&<> · {text('error.'+acc.lastReceiveError.toLowerCase())}</>}
+          </p>}
           <div className="actions-row">
+            <button type="button" disabled={busy} onClick={()=>{
+              setEditingAccount(acc);setMailLabel(acc.label);setMailAddr(acc.address);
+              setImapHost(acc.imapHost);setSmtpHost(acc.smtpHost);setAllowSend(acc.allowSend);
+              if(mailPassRef.current)mailPassRef.current.value='';
+            }}>{text('channels.emailEdit')}</button>
             <button type="button" disabled={busy} onClick={() => void deleteEmail(acc.id)}>{text('communitySocial.remove')}</button>
           </div>
         </li>)}

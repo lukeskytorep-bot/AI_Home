@@ -652,11 +652,16 @@ impl ChannelsService {
             "untrustedExternalContent": true,
             "createdAt": now,
         });
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+        if let Some(replayed) = check_receipt_tx(&mut tx, request_id, &fingerprint).await? {
+            tx.commit().await.map_err(storage)?;
+            return Ok(replayed);
+        }
         sqlx::query("INSERT INTO profile_a2a_messages(profile_id, id, revision, body) VALUES(?,?,1,?)")
             .bind(profile_id)
             .bind(&msg_id)
             .bind(msg.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(storage)?;
 
@@ -664,7 +669,14 @@ impl ChannelsService {
             "profileId": profile_id,
             "message": msg,
         });
-        self.save_receipt(request_id, &fingerprint, &result).await?;
+        crate::actor_queue::enqueue(
+            &mut tx, profile_id, "a2a_message", sender_did, &msg_id,
+            &subject.chars().take(200).collect::<String>(),
+            &json!({"messageId":msg_id,"fromDid":sender_did,"subject":subject,"body":body_text,
+                "signatureVerified":signature_verified,"untrustedExternalContent":true}),
+        ).await.map_err(storage)?;
+        save_receipt_tx(&mut tx, request_id, &fingerprint, &result).await?;
+        tx.commit().await.map_err(storage)?;
         Ok(result)
     }
 
@@ -1252,25 +1264,8 @@ impl ChannelsService {
         .await
         .map_err(|_| "PROVIDER_UNAVAILABLE".to_string())?;
 
-        // Load existing remoteMessageIds for deduplication.
-        let existing_rows = sqlx::query(
-            "SELECT body FROM profile_email_messages WHERE profile_id=? ORDER BY rowid DESC LIMIT 500",
-        )
-        .bind(profile_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage)?;
-        let mut seen_remote_ids = std::collections::HashSet::new();
-        for row in existing_rows {
-            if let Ok(prev) = serde_json::from_str::<Value>(row.get::<&str, _>("body")) {
-                if let Some(rmid) = prev["remoteMessageId"].as_str() {
-                    seen_remote_ids.insert(rmid.to_string());
-                }
-            }
-        }
-
         let mut new_items = Vec::new();
-        for (idx, item) in fetched.iter().enumerate() {
+        for item in &fetched {
             let remote_id = if !item.remote_message_id.is_empty() {
                 item.remote_message_id.clone()
             } else {
@@ -1282,17 +1277,20 @@ impl ChannelsService {
                     )
                 )
             };
-            if seen_remote_ids.contains(&remote_id) {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+            // Read all historical identities within this account. The old 500-row
+            // window allowed old mail to re-enter the queue after enough traffic.
+            let duplicate: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM profile_email_messages WHERE profile_id=? AND json_extract(body,'$.accountId')=? AND json_extract(body,'$.remoteMessageId')=?",
+            ).bind(profile_id).bind(&account_id).bind(&remote_id).fetch_one(&mut *tx).await.map_err(storage)?;
+            if duplicate > 0 {
+                tx.commit().await.map_err(storage)?;
                 continue;
             }
-            seen_remote_ids.insert(remote_id.clone());
-
             let shield_notes = scan_advisor_shield(&format!("{}\n{}", item.subject, item.body));
-            let msg_id = format!(
-                "em_in_{}_{}",
-                Utc::now().timestamp_millis(),
-                &sha256_hex(format!("{remote_id}:{idx}").as_bytes())[..8]
-            );
+            let msg_id = format!("em_in_{}", sha256_hex(
+                json!([profile_id, account_id, remote_id]).to_string().as_bytes(),
+            ));
             let now = Utc::now().to_rfc3339();
             let record = json!({
                 "schemaVersion": 1,
@@ -1315,13 +1313,15 @@ impl ChannelsService {
             });
             sqlx::query(
                 "INSERT INTO profile_email_messages(profile_id, id, revision, body) VALUES(?,?,1,?)",
-            )
-            .bind(profile_id)
-            .bind(&msg_id)
-            .bind(record.to_string())
-            .execute(&self.pool)
-            .await
-            .map_err(storage)?;
+            ).bind(profile_id).bind(&msg_id).bind(record.to_string())
+                .execute(&mut *tx).await.map_err(storage)?;
+            crate::actor_queue::enqueue(
+                &mut tx, profile_id, "email_message", "imap", &msg_id,
+                &format!("New email: {}", item.subject).chars().take(200).collect::<String>(),
+                &json!({"messageId":msg_id,"accountId":account_id,"from":item.from,
+                    "subject":item.subject,"body":item.body,"untrustedExternalContent":true}),
+            ).await.map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
             new_items.push(record);
         }
 
@@ -1424,8 +1424,62 @@ fn public_email_account(body: &Value) -> Value {
         "imapHost": body["imapHost"],
         "smtpHost": body["smtpHost"],
         "hasCredential": body["hasCredential"],
+        "lastReceiveAt": body["lastReceiveAt"],
+        "lastReceiveStatus": body["lastReceiveStatus"],
+        "lastReceiveError": body["lastReceiveError"],
         "allowSend": body["allowSend"],
         "enabled": body["enabled"],
         "updatedAt": body["updatedAt"],
     })
+}
+
+async fn check_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, request_id: &str, fingerprint: &str,
+) -> Result<Option<Value>, String> {
+    let row = sqlx::query("SELECT fingerprint,response FROM receipts WHERE request_id=?")
+        .bind(request_id).fetch_optional(&mut **tx).await.map_err(storage)?;
+    let Some(row) = row else { return Ok(None) };
+    if row.get::<&str,_>("fingerprint") != fingerprint { return Err("IDEMPOTENCY_CONFLICT".into()); }
+    let envelope: Value = serde_json::from_str(row.get::<&str,_>("response")).map_err(|_| "STORAGE_ERROR")?;
+    if envelope["ok"] != true { return Err("STORAGE_ERROR".into()); }
+    Ok(Some(envelope["result"].clone()))
+}
+async fn save_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, request_id: &str, fingerprint: &str, result: &Value,
+) -> Result<(), String> {
+    let envelope = json!({"contractVersion":1,"requestId":request_id,"ok":true,"result":result});
+    sqlx::query("INSERT INTO receipts(request_id,fingerprint,response) VALUES(?,?,?)")
+        .bind(request_id).bind(fingerprint).bind(envelope.to_string()).execute(&mut **tx)
+        .await.map_err(storage)?;
+    Ok(())
+}
+
+/// Receiving configured mail is house maintenance and does not call the model.
+/// Each pass is independent of the resident's next wake or decision to rest.
+pub(crate) async fn receive_configured_mail(
+    pool: &SqlitePool, vault: Vault, notify: &std::sync::Arc<tokio::sync::Notify>,
+) -> Result<(), String> {
+    let accounts = sqlx::query(
+        "SELECT a.profile_id,a.id FROM profile_email_accounts a JOIN profiles p ON p.id=a.profile_id          WHERE json_extract(a.body,'$.enabled')=1 AND json_extract(a.body,'$.hasCredential')=1          AND json_extract(p.body,'$.status')!='archived'          AND NOT EXISTS(SELECT 1 FROM profile_deletion_jobs d WHERE d.profile_id=a.profile_id)",
+    ).fetch_all(pool).await.map_err(storage)?;
+    for account in accounts {
+        let profile: String = account.get("profile_id");
+        let account_id: String = account.get("id");
+        let service = ChannelsService::new(pool.clone(), vault.clone());
+        let result = service.dispatch(&json!({
+            "contractVersion":1,"requestId":uuid::Uuid::new_v4().to_string(),
+            "command":"email.message.poll","profileId":profile,
+            "payload":{"accountId":account_id,"maxMessages":50}
+        })).await;
+        // A failed check is a durable account status, not a fictional new mail.
+        let status = match &result { Ok(_) => "checked", Err(_) => "failed" };
+        let code = result.as_ref().err().cloned();
+        sqlx::query("UPDATE profile_email_accounts SET body=json_set(body,'$.lastReceiveAt',?,'$.lastReceiveStatus',?,'$.lastReceiveError',?) WHERE profile_id=? AND id=?")
+            .bind(Utc::now().to_rfc3339()).bind(status).bind(code)
+            .bind(&profile).bind(&account_id).execute(pool).await.map_err(storage)?;
+        if result.as_ref().is_ok_and(|v| v["newCount"].as_u64().unwrap_or(0)>0) {
+            notify.notify_one();
+        }
+    }
+    Ok(())
 }

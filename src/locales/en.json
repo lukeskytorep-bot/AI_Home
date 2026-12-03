@@ -4,6 +4,21 @@
   "locale": "en",
   "displayName": "English",
   "strings": {
+    "error.actor_busy": "The resident is already working. Your queued messages are saved.",
+    "error.reconciliation_required": "A previous action needs to be checked before work can continue.",
+
+    "engine.resultUnavailable": "Result link unavailable",
+    "engine.action": "Home",
+    "engine.queued": "Waiting for a result",
+    "engine.completed": "Completed",
+    "engine.failed": "Could not complete the action",
+
+    "channels.emailSave": "Save account",
+    "channels.emailCancelEdit": "Cancel editing",
+    "channels.emailEdit": "Edit",
+    "channels.emailChecked": "Mailbox checked",
+    "channels.emailCheckFailed": "Could not check the mailbox",
+
     "nav.settings": "Settings",
     "workspace.switcher": "Workspace mode",
     "workspace.standard": "Standard",
@@ -1018,8 +1033,8 @@
     "advisorCorner.priorityUrgent": "Urgent",
     "advisorCorner.urgentReasonLabel": "Urgent reason",
     "email.status.queued": "Queued",
-    "email.status.accepted_by_service": "Accepted by service",
-    "email.status.uncertain": "Uncertain outcome",
+    "email.status.accepted_by_service": "Mail server accepted the message",
+    "email.status.uncertain": "Unable to confirm sending",
     "email.status.failed": "Not sent",
     "email.status.received": "Received",
     "channels.emailPollBtn": "Check inbox (IMAP)",

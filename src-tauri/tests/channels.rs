@@ -559,7 +559,8 @@ async fn paczka5_real_two_way_smtp_imap_delivery_states_and_idempotency() {
 
     let db = TempDb::new("p5-email");
     let store = Store::open(&db.0).await.unwrap();
-    let app = Application::with_vault(store, Vault::with_backend(Arc::new(MemVault::default())));
+    let pool = store.pool.clone();
+    let mut app = Application::with_vault(store, Vault::with_backend(Arc::new(MemVault::default())));
     let (pid, _) = create_profile(&app, "p5-prof", "Aria").await;
 
     // Save email account pointing to our local SMTP + IMAP servers.
@@ -703,6 +704,14 @@ async fn paczka5_real_two_way_smtp_imap_delivery_states_and_idempotency() {
     assert_eq!(poll2.response["ok"], true);
     assert_eq!(poll2.response["result"]["fetchedCount"], 1);
     assert_eq!(poll2.response["result"]["newCount"], 0);
+    let inbox = app.dispatch(req("actor.inbox.list","p5-mail-inbox",Some(&pid),json!({}))).await;
+    assert_eq!(inbox.response["ok"],true);
+    let events=inbox.response["result"]["items"].as_array().unwrap().iter()
+        .filter(|v|v["eventKind"]=="email_message").collect::<Vec<_>>();
+    assert_eq!(events.len(),1);
+    assert_eq!(events[0]["data"]["messageId"],poll1.response["result"]["items"][0]["id"]);
+    assert_eq!(events[0]["data"]["body"],poll1.response["result"]["items"][0]["body"]);
+
 
     // List all email messages -> 3 total (accepted_by_service, uncertain, received).
     let listed = app
@@ -710,6 +719,25 @@ async fn paczka5_real_two_way_smtp_imap_delivery_states_and_idempotency() {
         .await;
     assert_eq!(listed.response["ok"], true);
     assert_eq!(listed.response["result"]["items"].as_array().unwrap().len(), 3);
+    let scheduler=app.start_autonomous_wake_scheduler();
+    tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        loop {
+            let status:Option<String>=sqlx::query_scalar(
+                "SELECT json_extract(body,'$.lastReceiveStatus') FROM profile_email_accounts WHERE profile_id=? AND id='main_mail'",
+            ).bind(&pid).fetch_one(&pool).await.unwrap();
+            if status.as_deref()==Some("checked"){break}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let count:i64=sqlx::query_scalar(
+        "SELECT count(*) FROM profile_actor_inbox WHERE profile_id=? AND event_kind='email_message' AND json_extract(body,'$.data.accountId')='main_mail'",
+    ).bind(&pid).fetch_one(&pool).await.unwrap();
+    assert_eq!(count,1,"Background IMAP re-read must not duplicate the original message event");
+    app.stop();
+    tokio::time::timeout(std::time::Duration::from_secs(5),scheduler).await.unwrap().unwrap();
+    drop(app);
+    pool.close().await;
+
 }
 
 

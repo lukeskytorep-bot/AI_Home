@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-03",
+  "publicBaseCommit": "bb7796158d518967c8a3c2bf9ede769e2003706e",
+  "baseline": "Exact original 1A overlay, sha256 f7ca1cb1146521d9ead21f0e257480295ba5f8edd8b25489ba4864762a890b41",
+  "platform": "Linux x86_64",
+  "rust": "1.100.1",
+  "node": "24.22.3",
+  "rustBuildEnv": {
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "CARGO_INCREMENTAL": "0"
+  },
+  "checks": [
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --locked --offline -j 2",
+      "exitCode": 0,
+      "result": {
+        "suites": 33,
+        "passed": 720,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-all-targets.log"
+    },
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --locked --offline -j 2 --lib --test home_engine --test session_handoff --test channels",
+      "exitCode": 0,
+      "result": {
+        "suites": 4,
+        "passed": 339,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-targeted.log"
+    },
+    {
+      "command": "npm test",
+      "exitCode": 0,
+      "passed": 266,
+      "files": 32,
+      "log": "frontend-tests.log"
+    },
+    {
+      "command": "npm run build",
+      "exitCode": 0,
+      "log": "frontend-build.log",
+      "warning": "Vite main chunk exceeds 500 kB."
+    },
+    {
+      "command": "All 12 npm verify:* scripts",
+      "exitCode": 0,
+      "log": "static-checks.log"
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0
+    }
+  ],
+  "regressions": {
+    "scheduler": "Blocked A remains uncertain, pending message for B handled by actual scheduler and loopback provider in <=5 s; retry deadlines tested before candidate selection.",
+    "finalization": "8 file-backed SQLite cases: rest/continuation x failure at initiative update, receipt insertion, turn closure, or successful commit. Close and reopen after each; fail-closed actor prevents automatic replay.",
+    "timeline": "Queued to success/failure replaces same task card on refresh; actual sources, error, draft retention and unsafe-link rejection; 3 SMTP outcome states and actual transport detail on tool and mail cards."
+  },
+  "notVerified": [
+    "Windows execution",
+    "Default-feature native desktop build",
+    "Public SMTP/IMAP provider with TLS",
+    "Real external model acceptance",
+    "Physical power-loss simulation",
+    "Complete package 1 / unified Chat and Home",
+    "Community host managed scheduler lifecycle"
+  ]
+}

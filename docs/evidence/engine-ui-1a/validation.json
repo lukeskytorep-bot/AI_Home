@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-03",
+  "baseCommit": "bb7796158d518967c8a3c2bf9ede769e2003706e",
+  "platform": "Linux x86_64",
+  "rust": "1.100.1",
+  "node": "24.22.3",
+  "rustBuildEnv": {
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "CARGO_INCREMENTAL": "0"
+  },
+  "checks": [
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --locked --offline -j 2",
+      "exitCode": 0,
+      "result": {
+        "suites": 33,
+        "passed": 716,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-all-targets.log",
+      "scope": "Full suite before the final lost-claim guard; final affected suites rerun below."
+    },
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --locked --offline -j 2 --lib --test home_engine --test session_handoff --test channels",
+      "exitCode": 0,
+      "result": {
+        "suites": 4,
+        "passed": 336,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-final-targeted.log",
+      "scope": "Final source including lost-claim guard and its additional regression."
+    },
+    {
+      "command": "npm test",
+      "exitCode": 0,
+      "passed": 264,
+      "files": 31,
+      "log": "frontend-tests.log"
+    },
+    {
+      "command": "npm run build",
+      "exitCode": 0,
+      "log": "frontend-build.log",
+      "warning": "Vite main chunk exceeds 500 kB."
+    },
+    {
+      "command": "All 12 npm scripts named verify:* in package.json",
+      "exitCode": 0,
+      "log": "static-checks.log"
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0
+    }
+  ],
+  "notVerified": [
+    "Windows execution",
+    "Default-feature native desktop build",
+    "Public SMTP/IMAP provider with TLS",
+    "Real external model acceptance",
+    "Community host managed scheduler lifecycle",
+    "Complete package 1 acceptance / unified Chat and Home"
+  ]
+}

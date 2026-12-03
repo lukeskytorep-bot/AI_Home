@@ -4,6 +4,21 @@
   "locale": "pl",
   "displayName": "Polski",
   "strings": {
+    "error.actor_busy": "Mieszkaniec już pracuje. Wiadomości w kolejce są zapisane.",
+    "error.reconciliation_required": "Poprzednie działanie wymaga sprawdzenia przed kontynuacją.",
+
+    "engine.resultUnavailable": "Odnośnik do wyniku niedostępny",
+    "engine.action": "Dom",
+    "engine.queued": "Oczekiwanie na wynik",
+    "engine.completed": "Wykonano",
+    "engine.failed": "Nie udało się wykonać działania",
+
+    "channels.emailSave": "Zapisz konto",
+    "channels.emailCancelEdit": "Anuluj edycję",
+    "channels.emailEdit": "Edytuj",
+    "channels.emailChecked": "Sprawdzono skrzynkę",
+    "channels.emailCheckFailed": "Nie udało się sprawdzić skrzynki",
+
     "nav.settings": "Ustawienia",
     "workspace.switcher": "Tryb przestrzeni roboczej",
     "workspace.standard": "Standard",
@@ -1018,8 +1033,8 @@
     "advisorCorner.priorityUrgent": "Pilne",
     "advisorCorner.urgentReasonLabel": "Powód pilności",
     "email.status.queued": "W kolejce",
-    "email.status.accepted_by_service": "Przyjęte przez usługę",
-    "email.status.uncertain": "Niepewny wynik",
+    "email.status.accepted_by_service": "Serwer pocztowy przyjął wiadomość",
+    "email.status.uncertain": "Nie udało się potwierdzić wysyłki",
     "email.status.failed": "Nie wysłano",
     "email.status.received": "Odebrano",
     "channels.emailPollBtn": "Sprawdź skrzynkę (IMAP)",

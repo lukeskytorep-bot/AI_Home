@@ -114,6 +114,85 @@ interface UncertainItem {
   updatedAt: string;
 }
 
+interface ToolOutcome {
+  ack?: boolean;
+  ok?: boolean;
+  status?: string;
+  action?: string;
+  taskId?: string;
+  turnId?: string;
+  summary?: string;
+  error?: string;
+  detail?: string;
+  to?: string;
+  subject?: string;
+  results?: Array<{title?: string; url?: string}>;
+  excerpt?: string;
+}
+
+interface ActorTimelineEvent {
+  id: string;
+  createdAt: string;
+  eventKind: string;
+  summary: string;
+  data: ToolOutcome & {result?: ToolOutcome};
+}
+
+interface TimelineItem {
+  id: string;
+  createdAt: string;
+  authorLabel: string;
+  tag: string;
+  urgentBadge: boolean;
+  urgentReason: string;
+  body: string;
+  detail?: string;
+  links?: Array<{title?: string; url?: string}>;
+  excerpt?: string;
+  taskId?: string;
+}
+
+function toolTimelineItems(events: ActorTimelineEvent[], text: (key: string) => string): TimelineItem[] {
+  const items = new Map<string, TimelineItem>();
+  const card = (event: ActorTimelineEvent, result: ToolOutcome, completed: boolean): TimelineItem => {
+    const email = result.action === 'email_send';
+    const status = email && ['accepted_by_service', 'uncertain', 'failed', 'queued'].includes(result.status ?? '')
+      ? 'email.status.' + result.status
+      : !completed && result.status === 'queued' ? 'engine.queued'
+      : (result.ok ?? result.ack) ? 'engine.completed' : 'engine.failed';
+    return {
+      id: result.taskId ? 'task-' + result.taskId : 'tool-' + event.id,
+      taskId: result.taskId,
+      createdAt: event.createdAt,
+      authorLabel: text('engine.action'), tag: text(status), urgentBadge: false, urgentReason: '',
+      body: email ? [result.to, result.subject].filter(Boolean).join(' · ') : result.summary ?? event.summary,
+      detail: result.detail || result.error,
+      links: result.results,
+      excerpt: result.excerpt,
+    };
+  };
+  // Completion replaces the queued receipt by taskId, irrespective of inbox ordering.
+  for (const event of events) {
+    if (event.eventKind !== 'tool_result' || !event.data.result) continue;
+    const item = card(event, event.data.result, false);
+    items.set(item.id, item);
+  }
+  for (const event of events) {
+    if (event.eventKind !== 'async_task_result' || !event.data.taskId) continue;
+    const item = card(event, event.data, true);
+    items.set(item.id, item);
+  }
+  return [...items.values()];
+}
+
+function safeResultUrl(value: string | undefined): string | undefined {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+  } catch { /* Invalid external data is never a navigable link. */ }
+}
+
 type HomeTab = 'timeline' | 'board' | 'goals' | 'advisor' | 'desk' | 'bookmarks' | 'continuity';
 
 export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}: {
@@ -130,6 +209,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [welcomePrompt, setWelcomePrompt] = useState('');
   const [showWelcome, setShowWelcome] = useState(false);
 
+  const [toolResults, setToolResults] = useState<ActorTimelineEvent[]>([]);
   const [board, setBoard] = useState<BoardNote[]>([]);
   const [goals, setGoals] = useState<ResidentGoalItem[]>([]);
   const [advisorLog, setAdvisorLog] = useState<AdvisorLogItem[]>([]);
@@ -222,6 +302,30 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       // Optional UX-11 / Paczka 5 commands in older mocks.
     }
   }, [client, desktop]);
+
+  // Observe durable results while the window is open. Do not refresh form drafts
+  // or move keyboard focus when a background operation completes.
+  useEffect(()=>{
+    if(!desktop||!profileId)return;
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function refreshTimeline(){
+      const results=await Promise.allSettled([
+        client.call<{items:BoardNote[]}>('home.board.list',{},undefined,profileId),
+        client.call<{items:EmailMessageItem[]}>('email.message.list',{},undefined,profileId),
+        client.call<{items:typeof toolResults}>('actor.inbox.list',{},undefined,profileId),
+      ]);
+      if(!active)return;
+      const [notes,mail,events]=results;
+      if(notes.status==='fulfilled'&&notes.value.ok)setBoard(notes.value.result.items);
+      if(mail.status==='fulfilled'&&mail.value.ok)setEmailMessages(mail.value.result.items);
+      if(events.status==='fulfilled'&&events.value.ok)setToolResults(events.value.result.items.filter(e=>e.eventKind==='tool_result'||e.eventKind==='async_task_result'));
+      timer=setTimeout(()=>void refreshTimeline(),3000);
+    }
+    setToolResults([]);
+    void refreshTimeline();
+    return()=>{active=false;clearTimeout(timer);};
+  },[client,desktop,profileId]);
 
   async function resolveUncertain(item: UncertainItem) {
     if (!profileId || busy) return;
@@ -622,7 +726,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
 
       <div className="settings-tabs" role="tablist" aria-label={text('homelife.title')} style={{marginTop: '0.75rem'}}>
         <button type="button" role="tab" aria-selected={tab === 'timeline'} className={'settings-tab' + (tab === 'timeline' ? ' active' : '')} onClick={() => setTab('timeline')}>
-          {text('timeline.tabTitle')} ({board.length + advisorLog.length + emailMessages.length})
+          {text('timeline.tabTitle')} ({board.length + advisorLog.length + emailMessages.length + toolTimelineItems(toolResults, text).length})
         </button>
         <button type="button" role="tab" aria-selected={tab === 'board'} className={'settings-tab' + (tab === 'board' ? ' active' : '')} onClick={() => setTab('board')}>
           {text('homelife.tab.board')} ({board.length})
@@ -645,7 +749,8 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       </div>
 
       {tab === 'timeline' && (() => {
-        const unified = [
+        const unified: TimelineItem[] = [
+          ...toolTimelineItems(toolResults, text),
           ...board.map(n => ({
             id: 'b-' + n.id,
             createdAt: n.createdAt,
@@ -674,6 +779,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             urgentBadge: false,
             urgentReason: '' as string,
             body: `${m.subject}: ${m.body}`,
+            detail: m.statusDetail,
           })),
         ].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
@@ -696,7 +802,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
             ) : (
               <ul className="compact-list" style={{marginTop: '0.75rem'}}>
                 {unified.map(item => (
-                  <li key={item.id}>
+                  <li key={item.id} data-task-id={item.taskId}>
                     <strong>{item.authorLabel}</strong>{' '}
                     {item.urgentBadge && (
                       <span className="pill" style={{marginRight: '0.35rem', fontWeight: 600}}>
@@ -704,6 +810,18 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
                       </span>
                     )}
                     <span className="muted">[{item.tag}{item.createdAt ? ` · ${item.createdAt.slice(0, 16).replace('T', ' ')}` : ''}]</span>: {item.body}
+                    {item.detail && <p className="muted">{item.detail}</p>}
+                    {item.excerpt && <p>{item.excerpt}</p>}
+                    {item.links && item.links.length > 0 && (
+                      <ul>
+                        {item.links.map((link, index) => {
+                          const href = safeResultUrl(link.url);
+                          return <li key={index}>{href
+                            ? <a href={href} target="_blank" rel="noopener noreferrer">{link.title || href}</a>
+                            : link.title || text('engine.resultUnavailable')}</li>;
+                        })}
+                      </ul>
+                    )}
                     {item.urgentBadge && item.urgentReason && (
                       <div className="muted" style={{fontSize: '0.85rem'}}>
                         {text('advisorCorner.urgentReasonLabel')}: {item.urgentReason}

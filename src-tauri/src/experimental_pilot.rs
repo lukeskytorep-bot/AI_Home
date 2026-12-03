@@ -2334,6 +2334,12 @@ Respond ONLY with JSON using one of: \
     /// Never touches Standard profiles or paused/recovery_required/archived instances.
     /// Enforces a safe minimum background interval (60s) for `interval` wake plans and respects `retryNotBefore`.
     pub async fn next_scheduled_wake(&self) -> Result<Option<(String, DateTime<Utc>)>, String> {
+        self.next_scheduled_wake_with_retries(&std::collections::HashMap::new()).await
+    }
+
+    async fn next_scheduled_wake_with_retries(
+        &self, retries: &std::collections::HashMap<String, DateTime<Utc>>,
+    ) -> Result<Option<(String, DateTime<Utc>)>, String> {
         let rows = sqlx::query(
             "SELECT i.profile_id, i.id AS instance_id, i.body AS instance_body, b.body AS budget_body \
              FROM experimental_instances i \
@@ -2371,6 +2377,8 @@ Respond ONLY with JSON using one of: \
                     due_at = retry_at;
                 }
             }
+            let due_at = retries.get(&format!("pilot:{profile_id}"))
+                .map_or(due_at, |retry| due_at.max(*retry));
             match &earliest {
                 Some((_, best)) if due_at >= *best => {}
                 _ => earliest = Some((profile_id, due_at)),
@@ -3279,21 +3287,44 @@ pub fn spawn_autonomous_wake_scheduler(
     shutdown: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mail_pool = pool.clone();
+        let mail_shutdown = shutdown.clone();
+        let mail_notify = notify.clone();
+        let mail_vault = vault.clone();
+        let receive_mail = async move {
+            loop {
+                if mail_shutdown.load(Ordering::Relaxed) || mail_pool.is_closed() { break; }
+                let _ = crate::channels::receive_configured_mail(&mail_pool, mail_vault.clone(), &mail_notify).await;
+                // bounded shutdown latency without sharing/stealing the actor Notify
+                for _ in 0..60 {
+                    if mail_shutdown.load(Ordering::Relaxed) || mail_pool.is_closed() { return; }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        };
+        let run_resident = async move {
+
         let pilot = AutonomousPilotService::system_with_vault(pool.clone(), vault.clone());
         let initiative = crate::session_handoff::SessionHandoffService::new(pool.clone(), vault, db_path)
             .with_wake_notify(notify.clone());
+        let mut retry_after = std::collections::HashMap::<String,DateTime<Utc>>::new();
         loop {
-            if shutdown.load(Ordering::Relaxed) {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if shutdown.load(Ordering::Relaxed) || pool.is_closed() {
                 break;
             }
-            let next_pilot = pilot.next_scheduled_wake().await.ok().flatten();
-            let next_init = initiative.next_due_initiative_wake().await.ok().flatten();
-            let next_adv = initiative.next_due_advisor_check().await.ok().flatten();
+            retry_after.retain(|_,at|*at>Utc::now());
+            let next_pilot = pilot.next_scheduled_wake_with_retries(&retry_after).await.ok().flatten();
+            let next_init = initiative.next_due_initiative_wake_with_retries(&retry_after).await.ok().flatten();
+            let next_adv = initiative.next_due_advisor_check_with_retries(&retry_after).await.ok().flatten();
             enum WakeTarget {
                 Pilot(DateTime<Utc>),
                 Initiative(String, DateTime<Utc>),
                 Advisor(String, DateTime<Utc>),
             }
+            let pilot_profile = next_pilot.as_ref().map(|(pid,_)|pid.clone()).unwrap_or_default();
             let mut next: Option<WakeTarget> = next_pilot.map(|(_, at)| WakeTarget::Pilot(at));
             let target_time = |t: &WakeTarget| match t {
                 WakeTarget::Pilot(at) | WakeTarget::Initiative(_, at) | WakeTarget::Advisor(_, at) => *at,
@@ -3310,7 +3341,7 @@ pub fn spawn_autonomous_wake_scheduler(
             }
             match next {
                 None => {
-                    notify.notified().await;
+                    notified.await;
                 }
                 Some(target) => {
                     let due_at = target_time(&target);
@@ -3319,12 +3350,17 @@ pub fn spawn_autonomous_wake_scheduler(
                         let wait_ms = (due_at - now).num_milliseconds().max(50) as u64;
                         tokio::select! {
                             _ = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => {}
-                            _ = notify.notified() => {}
+                            _ = &mut notified => {}
                         }
                     } else {
+                        let retry_key=match &target {
+                            WakeTarget::Pilot(_)=>format!("pilot:{pilot_profile}"),
+                            WakeTarget::Initiative(pid,_)=>format!("initiative:{pid}"),
+                            WakeTarget::Advisor(pid,_)=>format!("advisor:{pid}"),
+                        };
                         let should_backoff = match target {
                             WakeTarget::Pilot(_) => {
-                                let outcome = pilot.run_next_due_scheduled_wake().await.ok().flatten();
+                                let outcome = pilot.wake_check_via_provider(&pilot_profile, None).await.ok();
                                 outcome.is_none()
                                     || outcome.as_ref().is_some_and(|v| {
                                         matches!(
@@ -3369,15 +3405,16 @@ pub fn spawn_autonomous_wake_scheduler(
                             }
                         };
                         if should_backoff {
-                            tokio::select! {
-                                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
-                                _ = notify.notified() => {}
-                            }
+                            // A missing Advisor route must not suspend an unrelated
+                            // incoming message or a completed tool result for a minute.
+                            retry_after.insert(retry_key,Utc::now()+chrono::Duration::seconds(60));
                         }
                     }
                 }
             }
         }
+        };
+        tokio::join!(run_resident, receive_mail);
     })
 }
 

@@ -50,13 +50,13 @@ export function SkillsPanel({client, locale, desktop, initialProfileId}: {
     let active = true;
     void (async () => {
       try {
-        const standard = await listStandardProfiles(client);
-        const combined: SetupProfile[] = [...standard];
-        const autoRes = await client.call<{items?: Array<{profileId: string; displayName: string}>}>(
-          'autonomous.instance.list',
-          {},
-        );
-        if (autoRes.ok && Array.isArray(autoRes.result.items)) {
+        const [standardResult, autonomousResult] = await Promise.allSettled([
+          listStandardProfiles(client),
+          client.call<{items?: Array<{profileId: string; displayName: string}>}>('autonomous.instance.list', {}),
+        ]);
+        const combined: SetupProfile[] = standardResult.status === 'fulfilled' ? [...standardResult.value] : [];
+        const autoRes = autonomousResult.status === 'fulfilled' ? autonomousResult.value : undefined;
+        if (autoRes?.ok && Array.isArray(autoRes.result.items)) {
           for (const item of autoRes.result.items) {
             if (item.profileId && !combined.some(p => p.id === item.profileId)) {
               combined.push({id: item.profileId, displayName: `${item.displayName} (Autonomous)`, revision: 1, status: 'ready', mode: 'experimental'});

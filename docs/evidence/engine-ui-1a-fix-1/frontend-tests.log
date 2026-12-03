@@ -1,0 +1,14 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> ai-home@0.0.1 test
+> vitest run
+
+
+ RUN  v4.1.10 /workspace/scratch/8e3755d5c581/home_fix1
+
+
+ Test Files  32 passed (32)
+      Tests  266 passed (266)
+   Start at  14:34:28
+   Duration  5.35s (transform 3.44s, setup 0ms, import 7.68s, tests 8.73s, environment 15.37s)
+

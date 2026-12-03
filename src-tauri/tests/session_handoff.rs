@@ -621,6 +621,9 @@ async fn actor_hardening_f1_f2_f3_f4_f5_real_provider_loop_and_restart_recovery(
         }))
         .await;
     let svc = ai_home::session_handoff::SessionHandoffService::new(pool.clone(), vault.clone(), Some(db.clone()));
+    // Experimental rest remains binding; Standard services pending user input immediately.
+    sqlx::query("UPDATE profiles SET body=json_set(body,'$.mode','conscious') WHERE id=?")
+        .bind(&pid).execute(&pool).await.unwrap();
     let next_wake = svc.next_due_initiative_wake().await.unwrap().unwrap();
     // Must remain > 30 minutes in the future (NOT shortened to now!).
     assert!(
