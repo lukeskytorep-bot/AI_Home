@@ -120,14 +120,18 @@ interface ToolOutcome {
   status?: string;
   action?: string;
   taskId?: string;
+  noteId?: string;
+  sourceId?: string;
+  fileName?: string;
   turnId?: string;
   summary?: string;
   error?: string;
   detail?: string;
   to?: string;
   subject?: string;
-  results?: Array<{title?: string; url?: string}>;
+  results?: Array<{title?: string; url?: string; sourceId?: string}>;
   excerpt?: string;
+  item?: {sourceId:string;content:string};
 }
 
 interface ActorTimelineEvent {
@@ -147,7 +151,7 @@ interface TimelineItem {
   urgentReason: string;
   body: string;
   detail?: string;
-  links?: Array<{title?: string; url?: string}>;
+  links?: Array<{title?: string; url?: string; sourceId?: string}>;
   excerpt?: string;
   taskId?: string;
 }
@@ -167,8 +171,9 @@ function toolTimelineItems(events: ActorTimelineEvent[], text: (key: string) => 
       authorLabel: text('engine.action'), tag: text(status), urgentBadge: false, urgentReason: '',
       body: email ? [result.to, result.subject].filter(Boolean).join(' · ') : result.summary ?? event.summary,
       detail: result.detail || result.error,
-      links: result.results,
-      excerpt: result.excerpt,
+      links: result.results || (result.ack && result.sourceId ? [{sourceId:result.sourceId,title:result.fileName||text('timeline.openSource')}] : result.ack && result.noteId ? [{sourceId:'board:'+result.noteId,title:text('timeline.openSource')}] :
+        result.ack && result.fileName ? [{sourceId:'note:'+result.fileName,title:result.fileName}] : undefined),
+      excerpt: result.excerpt || result.item?.content,
     };
   };
   // Completion replaces the queued receipt by taskId, irrespective of inbox ordering.
@@ -210,6 +215,12 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [showWelcome, setShowWelcome] = useState(false);
 
   const [toolResults, setToolResults] = useState<ActorTimelineEvent[]>([]);
+  const [chatJournal,setChatJournal]=useState<Array<{sourceId:string;createdAt:string;content:string;author:string}>>([]);
+  const [openedSource,setOpenedSource]=useState<{title:string;content:string}|null>(null);
+  async function openSource(sourceId:string){
+    const r=await client.call<{item:{title:string;content:string}}>('resident.archive.read',{sourceId},undefined,profileId);
+    if(r.ok)setOpenedSource(r.result.item);else setError(r.error.messageKey);
+  }
   const [board, setBoard] = useState<BoardNote[]>([]);
   const [goals, setGoals] = useState<ResidentGoalItem[]>([]);
   const [advisorLog, setAdvisorLog] = useState<AdvisorLogItem[]>([]);
@@ -238,6 +249,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
   const [handoffNext, setHandoffNext] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const [posting,setPosting]=useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -314,15 +326,17 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
         client.call<{items:BoardNote[]}>('home.board.list',{},undefined,profileId),
         client.call<{items:EmailMessageItem[]}>('email.message.list',{},undefined,profileId),
         client.call<{items:typeof toolResults}>('actor.inbox.list',{},undefined,profileId),
+        client.call<{journal:typeof chatJournal}>('resident.context.get',{},undefined,profileId),
       ]);
       if(!active)return;
-      const [notes,mail,events]=results;
+      const [notes,mail,events,context]=results;
       if(notes.status==='fulfilled'&&notes.value.ok)setBoard(notes.value.result.items);
       if(mail.status==='fulfilled'&&mail.value.ok)setEmailMessages(mail.value.result.items);
       if(events.status==='fulfilled'&&events.value.ok)setToolResults(events.value.result.items.filter(e=>e.eventKind==='tool_result'||e.eventKind==='async_task_result'));
+      if(context.status==='fulfilled'&&context.value.ok&&Array.isArray(context.value.result.journal))setChatJournal(context.value.result.journal.filter(e=>e.sourceId.startsWith('chat:')));
       timer=setTimeout(()=>void refreshTimeline(),3000);
     }
-    setToolResults([]);
+    setToolResults([]);setChatJournal([]);setOpenedSource(null);
     void refreshTimeline();
     return()=>{active=false;clearTimeout(timer);};
   },[client,desktop,profileId]);
@@ -539,26 +553,27 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
 
   async function postNote(e: FormEvent) {
     e.preventDefault();
-    if (!profileId || busy || !noteBody.trim()) return;
-    setBusy(true);
+    if (!profileId || posting || !noteBody.trim()) return;
+    setPosting(true);
     setError('');
     setNotice('');
+    const submitted=noteBody.trim();
     try {
       const r = await client.call('home.board.post', {
         author: 'human',
-        body: noteBody.trim(),
+        body: submitted,
       }, undefined, profileId);
       if (!r.ok) {
         setError(r.error.messageKey);
       } else {
-        setNoteBody('');
+        setNoteBody(current=>current.trim()===submitted?'':current);
         setNotice(text('homelife.notePosted'));
         await loadAll(profileId);
       }
     } catch {
       setError('error.transport');
     } finally {
-      setBusy(false);
+      setPosting(false);
     }
   }
 
@@ -751,6 +766,10 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
       {tab === 'timeline' && (() => {
         const unified: TimelineItem[] = [
           ...toolTimelineItems(toolResults, text),
+          ...chatJournal.map(e=>({id:e.sourceId,createdAt:e.createdAt,
+            authorLabel:e.author==='human'?overview?.humanName||text('homelife.authorHuman'):overview?.residentName||text('homelife.authorResident'),
+            tag:text('timeline.conversation'),urgentBadge:false,urgentReason:'',body:e.content,
+            links:[{sourceId:e.sourceId,title:text('timeline.openSource')}]})),
           ...board.map(n => ({
             id: 'b-' + n.id,
             createdAt: n.createdAt,
@@ -786,13 +805,17 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
         return (
           <div className="panel-card" style={{marginTop: '0.5rem'}}>
             <p className="muted">{text('timeline.hint')}</p>
+            {openedSource&&<section aria-label={text('timeline.source')}>
+              <strong>{openedSource.title}</strong><pre style={{whiteSpace:'pre-wrap'}}>{openedSource.content}</pre>
+              <button type="button" onClick={()=>setOpenedSource(null)}>{text('action.close')}</button>
+            </section>}
             <form onSubmit={e => void postNote(e)} className="fields" style={{marginTop: '0.5rem'}}>
               <label>
                 {text('homelife.boardLabel')}
                 <textarea rows={2} value={noteBody} maxLength={4000} placeholder={text('homelife.boardPlaceholder')} onChange={e => setNoteBody(e.target.value)} />
               </label>
               <div>
-                <button type="submit" className="primary" disabled={busy || !noteBody.trim()}>
+                <button type="submit" className="primary" disabled={posting || !noteBody.trim()}>
                   {text('homelife.boardPost')}
                 </button>
               </div>
@@ -816,7 +839,9 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
                       <ul>
                         {item.links.map((link, index) => {
                           const href = safeResultUrl(link.url);
-                          return <li key={index}>{href
+                          return <li key={index}>{link.sourceId
+                            ? <button type="button" className="link-button" onClick={()=>void openSource(link.sourceId!)}>{link.title||text('timeline.openSource')}</button>
+                            : href
                             ? <a href={href} target="_blank" rel="noopener noreferrer">{link.title || href}</a>
                             : link.title || text('engine.resultUnavailable')}</li>;
                         })}
@@ -843,7 +868,7 @@ export function HomeWindowPanel({client, locale, desktop, profileId, onRenamed}:
               <textarea rows={2} value={noteBody} maxLength={4000} placeholder={text('homelife.boardPlaceholder')} onChange={e => setNoteBody(e.target.value)} />
             </label>
             <div>
-              <button type="submit" className="primary" disabled={busy || !noteBody.trim()}>
+              <button type="submit" className="primary" disabled={posting || !noteBody.trim()}>
                 {text('homelife.boardPost')}
               </button>
             </div>

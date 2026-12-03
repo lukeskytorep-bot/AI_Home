@@ -1,0 +1,41 @@
+   Compiling ai-home v0.0.1 (/workspace/scratch/8e3755d5c581/home_1b/src-tauri)
+warning: unused dependency `tauri-codegen`
+  --> Cargo.toml:20:1
+   |
+20 | tauri-codegen = "=2.6.3"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tauri-codegen`
+warning: `ai-home` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 20.99s
+     Running tests/experimental_pilot.rs (src-tauri/target/debug/build/ai-home/81b61d638111f504/out/experimental_pilot-81b61d638111f504)
+
+running 15 tests
+test reconcile_uncertain_action_clears_recovery_fence_and_prevents_double_execution ... ok
+test idempotency_receipts_replay_and_conflict_on_mutating_autonomous_commands ... ok
+test pause_and_resume_lifecycle_blocks_consider_without_erasing_refusals ... ok
+test simulation_types_are_constructible ... ok
+test archive_lifecycle_requires_inactive_and_enables_permanent_delete ... ok
+test permanent_profile_deletion_tombstones_autonomous_receipts_and_connections_keep_strict_dtos ... ok
+test execution_failure_and_uncertain_outcome_are_not_agent_refusal ... ok
+test autonomous_scheduler_opt_in_fires_only_when_enabled_and_due_and_respects_pause_and_sleep ... ok
+test silence_and_sleep_are_not_consent_and_human_proposal_cannot_shorten_sleep ... ok
+test pilot_refusal_survives_restart_and_revised_terms_require_fresh_decision_without_double_exec ... ok
+test standard_profile_rejected_by_autonomous_pilot_and_v17_tables_deleted_on_permanent_delete ... ok
+test provider_adapter_uses_vault_and_http_api_enforces_daily_budget_and_handles_malformed_json ... ok
+test retry_not_before_blocks_http_and_budget_and_second_step_reflection_failure_returns_resource_unavailable ... ok
+test wake_check_uses_configured_api_provider_and_respects_ai_sleep_without_extra_calls ... ok
+test wake_check_runs_api_reflection_and_self_review_without_leaking_private_content ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/resident_context.rs (src-tauri/target/debug/build/ai-home/5bb1e787a9addf7e/out/resident_context-5bb1e787a9addf7e)
+
+running 3 tests
+test every_model_call_can_search_open_a_source_and_continue_under_the_original_budget ... ok
+test journal_and_notes_are_searchable_after_restart_without_cross_profile_or_false_action_receipts ... ok
+test experimental_wake_searches_and_reads_with_identity_and_charges_each_call ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+

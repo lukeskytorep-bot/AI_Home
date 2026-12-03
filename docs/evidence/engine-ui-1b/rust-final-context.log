@@ -1,0 +1,45 @@
+    Blocking waiting for file lock on build directory
+   Compiling ai-home v0.0.1 (/workspace/scratch/8e3755d5c581/home_1b/src-tauri)
+warning: unused dependency `tauri-codegen`
+  --> Cargo.toml:20:1
+   |
+20 | tauri-codegen = "=2.6.3"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tauri-codegen`
+warning: `ai-home` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 46.11s
+     Running tests/home_engine.rs (src-tauri/target/debug/build/ai-home/f24dbecdf3917b74/out/home_engine-f24dbecdf3917b74)
+
+running 3 tests
+test interrupted_turn_fences_reexecution_until_explicit_reconciliation ... ok
+test reconciliation_for_a_does_not_delay_a_message_for_b ... ok
+test three_inputs_during_one_turn_are_durable_and_last_tool_result_continues_after_restart ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+
+     Running tests/resident_context.rs (src-tauri/target/debug/build/ai-home/5bb1e787a9addf7e/out/resident_context-5bb1e787a9addf7e)
+
+running 3 tests
+test journal_and_notes_are_searchable_after_restart_without_cross_profile_or_false_action_receipts ... ok
+test every_model_call_can_search_open_a_source_and_continue_under_the_original_budget ... ok
+test experimental_wake_searches_and_reads_with_identity_and_charges_each_call ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/session_handoff.rs (src-tauri/target/debug/build/ai-home/0ea2bd1d1ea74c37/out/session_handoff-0ea2bd1d1ea74c37)
+
+running 9 tests
+test autonomous_first_wake_orientation_budget_guard_and_replay ... ok
+test context_watchdog_pre_compaction_daily_flush_self_initiative_and_permanent_delete ... ok
+test paczka5b_advisor_triages_uncertain_items_and_resolves_them ... ok
+test actor_mailbox_instant_ack_human_board_reactive_event_and_f1_unread_preserved_on_no_route ... ok
+test paczka4_advisor_deduplication_across_restart_and_normal_vs_urgent_priority ... ok
+test ux11_fix1_advisor_enabled_gate_and_ux12_resident_mcp_call ... ok
+test actor_hardening_f1_f2_f3_f4_f5_real_provider_loop_and_restart_recovery ... ok
+test paczka3_name_inspirations_two_stage_orientation_advisor_ask_and_skill_create ... ok
+test ux11_goals_desk_read_and_active_advisor_mentor_flow ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+

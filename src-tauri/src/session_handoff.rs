@@ -187,7 +187,7 @@ fn valid_actor_decision(value: &Value) -> bool {
     if !matches!(kind, "board_post" | "send_message" | "desk_write" | "desk_read" |
         "goal_add" | "goal_complete" | "advisor_ask" | "advisor_reply" | "skill_create" |
         "mcp_call" | "email_send" | "email_poll" | "uncertain_resolve" | "bookmark_add" |
-        "web_search_async" | "web_search" | "web_fetch_async" | "rename" | "yield" | "rest")
+        "web_search_async" | "web_search" | "web_fetch_async" | "memory_search" | "memory_read" | "rename" | "yield" | "rest")
     {
         return false;
     }
@@ -954,7 +954,8 @@ Next Step: {next_step}\n"
             AND NOT EXISTS (
                 SELECT 1 FROM profile_actor_tasks t WHERE t.profile_id=p.id
                 AND t.task_kind='actor_turn' AND t.status IN ('running','uncertain')
-            )"#,
+            )
+            AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.profile_id=p.id AND json_extract(o.body,'$.kind') IN ('chat','memory_update') AND json_extract(o.body,'$.status') IN ('queued','running'))"#,
         ).fetch_all(&self.pool).await.map_err(storage)?;
 
         let mut earliest: Option<(String, DateTime<Utc>)> = None;
@@ -1754,50 +1755,6 @@ Next Step: {next_step}\n"
         }
     }
 
-    async fn collect_recent_memory(&self, profile_id: &str) -> Value {
-        let mem_rows = sqlx::query(
-            "SELECT json_extract(r.body, '$.kind') AS kind, json_extract(v.body, '$.content') AS content \
-             FROM memory_records r \
-             JOIN memory_versions v \
-               ON v.profile_id = r.profile_id \
-              AND v.id = json_extract(r.body, '$.activeVersionId') \
-             WHERE r.profile_id = ? \
-               AND json_extract(r.body, '$.state') = 'active' \
-             ORDER BY r.rowid DESC LIMIT 4",
-        )
-        .bind(profile_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-
-        let mut records = Vec::new();
-        for r in mem_rows {
-            let kind: String = r.try_get("kind").unwrap_or_default();
-            let content: String = r.try_get("content").unwrap_or_default();
-            if !content.is_empty() {
-                records.push(json!({
-                    "kind": kind,
-                    "excerpt": content.chars().take(300).collect::<String>(),
-                }));
-            }
-        }
-
-        let last_handoff: Option<Value> = sqlx::query_scalar::<_, String>(
-            "SELECT body FROM profile_session_handoffs WHERE profile_id=? ORDER BY rowid DESC LIMIT 1",
-        )
-        .bind(profile_id)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-
-        json!({
-            "activeMemoryRecords": records,
-            "latestHandoff": last_handoff,
-        })
-    }
-
     async fn get_advisor_route(&self, profile_id: &str) -> Result<Value, String> {
         self.require_active_profile(profile_id).await?;
         let raw: Option<String> = sqlx::query_scalar(
@@ -2141,9 +2098,12 @@ Next Step: {next_step}\n"
         if let Some(status) = blocked {
             return Err(if status == "running" { "ACTOR_BUSY" } else { "RECONCILIATION_REQUIRED" }.into());
         }
+        let chat_busy: i64 = sqlx::query_scalar("SELECT count(*) FROM operations WHERE profile_id=? AND json_extract(body,'$.kind') IN ('chat','memory_update') AND json_extract(body,'$.status') IN ('queued','running')")
+            .bind(profile_id).fetch_one(&mut *tx).await.map_err(storage)?;
+        if chat_busy > 0 { return Err("ACTOR_BUSY".into()); }
         let now = Utc::now().to_rfc3339();
         let body = json!({"schemaVersion":1,"id":turn_id,"profileId":profile_id,
-            "taskKind":"actor_turn","status":"running","requestId":request_id,
+            "taskKind":"actor_turn","status":"running","requestId":request_id,"caseId":crate::resident_context::case_id(profile_id),
             "createdAt":now,"updatedAt":now,"turnAcks":[]});
         sqlx::query("INSERT INTO profile_actor_tasks(profile_id,id,status,task_kind,body,created_at,updated_at) VALUES(?,?,'running','actor_turn',?,?,?) ON CONFLICT(profile_id,id) DO UPDATE SET status='running',body=excluded.body,updated_at=excluded.updated_at WHERE profile_actor_tasks.status='failed'")
             .bind(profile_id).bind(&turn_id).bind(body.to_string()).bind(&now).bind(&now)
@@ -2388,7 +2348,6 @@ Next Step: {next_step}\n"
             .list_goals(profile_id)
             .await
             .unwrap_or_else(|_| json!({"items": []}));
-        let recent_memory = self.collect_recent_memory(profile_id).await;
         let advisor_log = self
             .list_advisor_log(profile_id)
             .await
@@ -2499,6 +2458,8 @@ Next Step: {next_step}\n"
                 }
             }
 
+            // Context failure is a storage/budget failure, not a fictional provider outage.
+            let resident_context=crate::resident_context::context(&self.pool,profile_id).await?;
             let outcome = self
                 .ask_profile_provider(
                     profile_id,
@@ -2507,11 +2468,11 @@ Next Step: {next_step}\n"
                     &board["items"],
                     &desk_list["items"],
                     &goals_list["items"],
-                    &recent_memory,
                     &advisor_log["items"],
                     &mcp_servers,
                     &inbox_events,
                     &turn_acks,
+                    &resident_context,
                     allow_web,
                     allow_forums,
                     allow_board,
@@ -2742,11 +2703,11 @@ Next Step: {next_step}\n"
         board_items: &Value,
         desk_items: &Value,
         goals_items: &Value,
-        recent_memory: &Value,
         advisor_items: &Value,
         mcp_servers: &[Value],
         inbox_events: &[Value],
         turn_acks: &[Value],
+        resident_context: &Value,
         allow_web: bool,
         allow_forums: bool,
         allow_board: bool,
@@ -2801,7 +2762,7 @@ Next Step: {next_step}\n"
         } else if open_goals.is_empty() {
             "GOAL CHECK: You currently have NO open self-goals. Create 1-2 concrete goals you want to explore on your own using `goal_add` (and optionally write `INTERESTS.md` via `desk_write`), then call `yield`.".to_string()
         } else {
-            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and `recentMemory`. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `mcp_call`, `desk_write`, `skill_create`, `advisor_ask`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), or consciously rest/postpone via `yield`.".to_string()
+            "ONGOING ACTOR PULSE: Review your `openGoals`, `deskFiles`, and shared `residentContext`. Search or open an archive source when needed. Make progress on an open goal (e.g. `desk_read`, `web_search_async`, `web_fetch_async`, `mcp_call`, `desk_write`, `skill_create`, `advisor_ask`, `bookmark_add`, `goal_complete`, or ask your housemate for a missing tool via `board_post`), or consciously rest/postpone via `yield`.".to_string()
         };
 
         let system_prompt = format!(
@@ -2836,7 +2797,9 @@ Next Step: {next_step}\n"
             .collect_open_uncertain_items(profile_id)
             .await
             .unwrap_or_default();
+        let system_prompt = format!("{}\n{}", system_prompt, crate::resident_context::READ_INSTRUCTION);
         let user_ctx_str = json!({
+            "residentContext": resident_context,
             "wakeCycle": cycles_done,
             "step": step,
             "overview": overview,
@@ -2844,7 +2807,6 @@ Next Step: {next_step}\n"
             "openGoals": open_goals,
             "openUncertainItems": open_uncertain,
             "deskFiles": desk_arr.iter().take(10).cloned().collect::<Vec<_>>(),
-            "recentMemory": recent_memory,
             "recentAdvisorMessages": advisor_items.as_array().map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "mcpServers": mcp_servers,
             "inboxEvents": inbox_events,
@@ -2879,6 +2841,13 @@ Next Step: {next_step}\n"
     ) -> (String, String, Value) {
         let kind = decision["decision"].as_str().unwrap_or("yield");
         match kind {
+            "memory_search" | "memory_read" => {
+                let result = crate::resident_context::execute_read(&self.pool, profile_id, decision).await;
+                let summary = if result["ack"] == true { format!("{} completed", kind) }
+                    else { format!("{} failed: {}", kind, result["error"].as_str().unwrap_or("STORAGE_ERROR")) };
+                return (kind.into(), summary, result);
+            }
+
             "board_post" | "send_message" if allow_board => {
                 if let Some(body) = decision["body"]
                     .as_str()
@@ -2901,7 +2870,7 @@ Next Step: {next_step}\n"
                             return (
                                 "board_post".into(),
                                 summary.clone(),
-                                json!({"ack": true, "action": "board_post", "status": "sent", "noteId": res["note"]["id"], "summary": summary}),
+                                json!({"ack": true, "action": "board_post", "status": "sent", "noteId": res["item"]["id"], "summary": summary}),
                             );
                         }
                         Err(code) => {
@@ -2932,12 +2901,12 @@ Next Step: {next_step}\n"
                     }))
                     .await
                 {
-                    Ok(_) => {
+                    Ok(saved) => {
                         let summary = format!("Saved {fname} on Resident Desk.");
                         return (
                             "desk_write".into(),
                             summary.clone(),
-                            json!({"ack": true, "action": "desk_write", "status": "saved", "fileName": fname, "summary": summary}),
+                            json!({"ack": true, "action": "desk_write", "status": "saved", "fileName": fname, "sourceId":saved["file"]["sourceId"], "summary": summary}),
                         );
                     }
                     Err(code) => {

@@ -1,0 +1,106 @@
+{
+  "date": "2026-12-03",
+  "baseCommit": "fc9dcc61902e9a4fb7f369c6949b9d4033b291dd",
+  "plan": {
+    "name": "AI_HOME_PLAN_ULEPSZENIA_SILNIK_I_UI_v1.2_PL.md",
+    "libraryFileId": "libfile_8856327376288191acb5dd50a9881385",
+    "versionNumber": 2,
+    "sha256": "9eea2c0ae95b9b605af63c30795c363aa0d38e52a48865359764631f469a0029"
+  },
+  "platform": "Linux x86_64",
+  "rust": "1.100.1",
+  "node": "24.22.3",
+  "rustBuildEnv": {
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "CARGO_INCREMENTAL": "0"
+  },
+  "checks": [
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --locked --offline -j 2",
+      "exitCode": 0,
+      "result": {
+        "suites": 34,
+        "passed": 725,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-all-targets.log",
+      "scope": "Full source before the final typed propagation of shared-context errors in the initiative adapter; affected suites rerun below."
+    },
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --locked --offline -j 2 --test home_engine --test session_handoff --test resident_context",
+      "exitCode": 0,
+      "result": {
+        "suites": 3,
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-final-context.log",
+      "scope": "Final initiative adapter; context errors remain storage/budget errors instead of a fabricated provider outage."
+    },
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --locked --offline -j 2 --test resident_context --test home_life --test home_engine --test chat --test chat_memory --test session_handoff",
+      "exitCode": 0,
+      "result": {
+        "suites": 6,
+        "passed": 71,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-note-versions.log"
+    },
+    {
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --locked --offline -j 2 --test resident_context --test experimental_pilot",
+      "exitCode": 0,
+      "result": {
+        "suites": 2,
+        "passed": 18,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "rust-experimental-reads.log"
+    },
+    {
+      "command": "npm test",
+      "exitCode": 0,
+      "passed": 268,
+      "files": 32,
+      "log": "frontend-tests.log"
+    },
+    {
+      "command": "npm run build",
+      "exitCode": 0,
+      "log": "frontend-build.log",
+      "warning": "Vite main chunk exceeds 500 kB."
+    },
+    {
+      "command": "All 12 npm verify:* scripts",
+      "exitCode": 0,
+      "log": "static-checks.log"
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0
+    }
+  ],
+  "coverage": [
+    "Actual HTTP Chat search/read/final answer then Home initiative with the same identity and case",
+    "Actual Experimental search/read/final decision and daily ledger count=3",
+    "Journal and current/older Desk versions after restart",
+    "Profile isolation, typed zero hits vs unavailable storage",
+    "Concurrent additional read-call reservations cannot exceed daily allowance",
+    "Home source opening and sending during a running manual turn",
+    "Existing document/image, STOP/cancellation, memory approval/exclusion, replay and checkpoint regressions"
+  ],
+  "notVerified": [
+    "Windows execution/default-feature native desktop build",
+    "Public model provider acceptance",
+    "Public SMTP/IMAP with TLS",
+    "Complete navigation redesign",
+    "Multiple autonomous active cases",
+    "Activation of a new long-term Dreaming synthesis",
+    "Community host managed mail-worker lifecycle"
+  ]
+}

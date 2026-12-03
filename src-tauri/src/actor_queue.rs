@@ -19,7 +19,7 @@ pub(crate) async fn enqueue(
     let created = Utc::now().to_rfc3339();
     let body = json!({
         "schemaVersion":1, "id":id, "profileId":profile, "status":"unread",
-        "eventKind":kind, "source":source, "summary":summary,
+        "eventKind":kind, "source":source, "summary":summary, "caseId":crate::resident_context::case_id(profile),
         "data":data, "createdAt":created
     });
     sqlx::query("INSERT OR IGNORE INTO profile_actor_inbox(profile_id,id,status,event_kind,body,created_at) VALUES(?,?,'unread',?,?,?)")

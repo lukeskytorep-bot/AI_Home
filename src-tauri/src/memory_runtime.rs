@@ -313,6 +313,13 @@ pub(super) async fn accept(
     expected: i64,
 ) -> Result<(Job, Value), Failure> {
     let profile = p["id"].as_str().unwrap();
+    let busy:i64=sqlx::query_scalar("SELECT count(*) FROM profile_actor_tasks WHERE profile_id=? AND task_kind='actor_turn' AND status IN ('running','uncertain')")
+        .bind(profile).fetch_one(&mut **tx).await.map_err(|_|"STORAGE_ERROR")?;
+    if busy>0{return Err("ACTOR_BUSY");}
+    let chat_busy:i64=sqlx::query_scalar("SELECT count(*) FROM operations WHERE profile_id=? AND json_extract(body,'$.kind')='chat' AND json_extract(body,'$.status') IN ('queued','running')")
+        .bind(profile).fetch_one(&mut **tx).await.map_err(|_|"STORAGE_ERROR")?;
+    if chat_busy>0{return Err("ACTOR_BUSY");}
+
     let r = get(tx,"memory_records",profile,payload["recordId"].as_str().ok_or("VALIDATION_ERROR")?).await.map_err(|e|if e=="NOT_FOUND"{"REVISION_CONFLICT"}else{e})?;
     if r["id"] != payload["recordId"] || revision(&r)? != expected {
         return Err("REVISION_CONFLICT");
@@ -706,7 +713,14 @@ pub(super) async fn run(
    let response=tokio::select!{biased;_=budget.cancelled()=>Err("OPERATION_CANCELLED"),r=tokio::time::timeout_at(budget.deadline(),async {
     let secret=service.vault.secret(request.scope.clone(),b["connection"]["credentialRef"].as_str().unwrap().into()).await.map_err(|_|"CREDENTIAL_UNAVAILABLE")?;
     let cred=BoundCredential::new(&request.scope,secret).map_err(|_|"CREDENTIAL_UNAVAILABLE")?;
-    HttpTransport::new().map_err(|_|"PROVIDER_ERROR")?.execute_chat(&request,&cred,&budget).await.map_err(transport_code)
+    if role=="primary" {
+        let maximum=b["contextTokens"].as_u64().unwrap_or(0)
+            .saturating_sub(request.max_output_tokens.unwrap_or(0) as u64)
+            .saturating_sub(job.snapshot["profile"]["contextBudget"]["inputReserveTokens"].as_u64().unwrap_or(0));
+        crate::resident_context::call_with_reads_limited(&service.pool,&request,&cred,&budget,maximum as usize).await.map_err(transport_code)
+    } else {
+        HttpTransport::new().map_err(|_|"PROVIDER_ERROR")?.execute_chat(&request,&cred,&budget).await.map_err(transport_code)
+    }
    })=>r.unwrap_or(Err("PROVIDER_TIMEOUT"))}?;
    let a=job.engine.attempts().len();let d=job.engine.decisions().len();
    if prompt.stage==Stage::Proposal{job.engine.proposal(response.content())}else{job.engine.decision(response.content())}.map_err(|_|"STORAGE_ERROR")?;

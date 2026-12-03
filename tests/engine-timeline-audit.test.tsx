@@ -6,17 +6,21 @@ import type {Request, Response, Transport} from '../src/domain/types';
 import {HomeWindowPanel} from '../src/ui/HomeWindowPanel';
 
 let host: HTMLDivElement, root: Root;
-let events: unknown[], mail: unknown[];
+let events: unknown[], mail: unknown[], journal: unknown[];
+let pulseWait:Promise<void>|undefined;
 const transport: Transport = {
   mode: 'desktop', subscribe: async () => () => {},
   async dispatch<T>(r: Request): Promise<Response<T>> {
     let result: unknown;
     switch (r.command) {
+      case 'home.initiative.run_cycle': if(pulseWait)await pulseWait; result={executed:true,summary:'Pulse finished'}; break;
       case 'home.overview.get': result = {overview: {residentName: 'Resident', humanName: 'Edward', capabilities: {}}}; break;
       case 'budget.energy.get': result = {budget: {dailyRemainingPct: 90}}; break;
       case 'home.initiative.get': result = {initiative: {selfInitiativeEnabled: false}}; break;
       case 'session.context.status': return {contractVersion: 1, requestId: r.requestId, ok: false,
         error: {code: 'RESOURCE_UNAVAILABLE', messageKey: 'error.resource_unavailable', retryable: false}};
+      case 'resident.context.get': result={journal}; break;
+      case 'resident.archive.read': result={item:{title:'Recovered source',content:'Full source from the resident archive'}}; break;
       case 'actor.inbox.list': result = {items: events}; break;
       case 'email.message.list': result = {items: mail}; break;
       default: result = {items: []};
@@ -32,7 +36,7 @@ const completed = (id: string, ok: boolean) => ({id: 'done-' + id, eventKind: 'a
       : {error: 'SEARCH_PROVIDER_UNAVAILABLE'})}});
 beforeEach(() => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  events = []; mail = []; host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  events = []; mail = []; journal=[]; pulseWait=undefined; host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => {await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals();});
 const render = async () => {await act(async () => root.render(<HomeWindowPanel client={new Client(transport)} locale="en" desktop profileId="p"/>));};
@@ -77,4 +81,30 @@ it('distinguishes SMTP acceptance, failure and uncertainty and displays the actu
       if (status === 'uncertain') expect(card.textContent).not.toContain('Action failed');
     }
   }
+});
+
+it('shows chat on the Home axis and opens the actual source returned by a memory search',async()=>{
+  journal=[{sourceId:'chat:message',createdAt:'2026-12-03T10:00:00Z',content:'A message from the same resident conversation',author:'human'}];
+  events=[{id:'memory-result',createdAt:'2026-12-03T10:01:00Z',eventKind:'tool_result',summary:'Memory search',
+    data:{result:{ack:true,action:'memory_search',status:'completed',results:[{sourceId:'note:INTERESTS.md',title:'Interests'}]}}}];
+  await render();expect(host.textContent).toContain('A message from the same resident conversation');
+  const button=[...host.querySelectorAll('button')].find(x=>x.textContent==='Interests')!;
+  await act(async()=>button.click());
+  expect(host.querySelector('pre')?.textContent).toBe('Full source from the resident archive');
+});
+
+it('accepts a Home message while a manually started resident turn is still running',async()=>{
+  let release!:()=>void;pulseWait=new Promise<void>(resolve=>{release=resolve;});
+  await render();
+  const pulse=[...host.querySelectorAll('button')].find(x=>x.textContent==='Run autonomous pulse now')!;
+  await act(async()=>pulse.click());
+  const draft=host.querySelector('textarea')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(draft,'Message during work');
+    draft.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  const send=[...host.querySelectorAll<HTMLButtonElement>('button')].find(x=>x.textContent==='Send')!;
+  expect(send.disabled).toBe(false);
+  await act(async()=>send.click());expect(draft.value).toBe('');
+  await act(async()=>release());
 });

@@ -1,3 +1,4 @@
+pub mod resident_context;
 mod actor_queue;
 pub mod community_identity;
 pub mod community_host;

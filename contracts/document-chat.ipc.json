@@ -298,6 +298,9 @@
           },
           "segmentContext": {
             "type": "object"
+          },
+          "residentContext": {
+            "type": "object"
           }
         },
         "required": [

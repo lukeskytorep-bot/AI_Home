@@ -28,7 +28,7 @@ export function App({transport}:{transport:Transport}){
  const client=useMemo(()=>new Client(transport),[transport]);const [prefs,setPrefs]=useState<Preferences>();const [draft,setDraft]=useState({locale:'en',themeId:'orbital',themeVariant:'light' as Preferences['themeVariant']});const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [saved,setSaved]=useState(false);const [ready,setReady]=useState(false);const [retry,setRetry]=useState(0);const revision=useRef(0);const sequence=useRef(0);// Draft ownership is independent of the last committed revision.
  const dirty=useRef(false);const edits=useRef(0);
  const [page,setPage]=useState<Page>('home');
- const [homeView,setHomeView]=useState<'chat'|'window'>('chat');
+ const [homeView,setHomeView]=useState<'chat'|'window'>('window');
  const [settingsTab,setSettingsTab]=useState<SettingsTab>('appearance');
  const [workspaceRefresh,refreshWorkspace]=useState(0);
  const [initial,setInitial]=useState(()=>transport.mode==='desktop'?readSetupDraft():undefined);

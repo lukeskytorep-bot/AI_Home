@@ -994,13 +994,18 @@ async fn large_few_turn_segment_seals_without_waiting_for_six_messages_and_next_
 
 #[tokio::test]
 async fn checkpoint_excerpt_prioritizes_newest_turns_over_older_very_long_turn() {
-    let (app, _, _, _s, p, mut c, _) = configured().await;
+    let (app, pool, _, _s, p, mut c, _) = configured().await;
     let settings=ok(&app,"chat.settings.get",json!({}),Some(&p),None).await;
     ok(&app,"chat.settings.set",json!({"routeId":settings["routeId"],"contextTokens":16384}),Some(&p),settings["routeRevision"].as_i64()).await;
     let first=app.dispatch(send_request(&p,&c,&format!("OLDER-HUGE {}","z".repeat(4300)))).await.response;
     assert_eq!(first["ok"],true,"{first}");
     assert_eq!(finished(&app,&p,&first["result"]["operation"]["id"]).await["status"],"succeeded");
     c=ok(&app,"conversation.get",json!({"conversationId":c["id"]}),Some(&p),None).await;
+    // Preserve this fixture's original segment threshold after reserving shared context.
+    let overhead:i64=sqlx::query_scalar("SELECT json_extract(body,'$.residentOverhead') FROM chat_runs WHERE profile_id=? ORDER BY rowid DESC LIMIT 1")
+        .bind(&p).fetch_one(&pool).await.unwrap();
+    let settings=ok(&app,"chat.settings.get",json!({}),Some(&p),None).await;
+    ok(&app,"chat.settings.set",json!({"routeId":settings["routeId"],"contextTokens":16384+overhead}),Some(&p),settings["routeRevision"].as_i64()).await;
     for marker in ["NEWEST-USER-A","NEWEST-USER-B"] {
         // Keep the first marker below the seal threshold, then let the second
         // deterministically push this same segment over it. This ensures the
@@ -1086,4 +1091,47 @@ async fn archive_restore_cancels_inflight_chat_and_rejects_late_commit() {
     let accepted=app.dispatch(fresh).await.response;
     assert_eq!(accepted["ok"],true,"{accepted}");
     assert_eq!(finished(&app,&p,&accepted["result"]["operation"]["id"]).await["status"],"succeeded");
+}
+
+#[tokio::test]
+async fn chat_and_home_share_identity_case_and_real_memory_search_read_results() {
+    let (app,pool,_,server,p,conv,_)=configured().await;
+    let note=ok(&app,"home.board.post",json!({"author":"human","body":"alpine continuity source: finish the second topic"}),Some(&p),None).await;
+    let source=format!("board:{}",note["item"]["id"].as_str().unwrap());
+    let response=|content:Value|json!({"choices":[{"message":{"content":content.to_string()},"finish_reason":"stop"}]}).to_string();
+    server.responses.lock().unwrap().extend([
+        (200,response(json!({"decision":"memory_search","query":"alpine"}))),
+        (200,response(json!({"decision":"memory_read","sourceId":source}))),
+        (200,json!({"choices":[{"message":{"content":"Found the actual second-topic source"},"finish_reason":"stop"}]}).to_string()),
+    ]);
+    let accepted=app.dispatch(send_request(&p,&conv,"What did we leave open?")).await.response;
+    assert_eq!(accepted["ok"],true,"{accepted}");
+    let operation=finished(&app,&p,&accepted["result"]["operation"]["id"]).await;
+    assert_eq!(operation["status"],"succeeded","{operation}");
+    assert_eq!(operation["physicalCallCount"],3);
+    let messages=history(&app,&p,&conv).await;
+    assert_eq!(messages.as_array().unwrap().len(),2);
+    assert_eq!(messages[1]["content"],"Found the actual second-topic source");
+    {
+        let wires=server.wires.lock().unwrap();assert_eq!(wires.len(),3);
+        for wire in wires.iter(){assert!(wire.contains("You can search your own memory"));assert!(wire.contains(&ai_home::resident_context::case_id(&p)));}
+        assert!(wires[2].contains("finish the second topic"));
+    }
+    let context=ok(&app,"resident.context.get",json!({}),Some(&p),None).await;
+    assert!(context.to_string().contains("Found the actual second-topic source"));
+    server.wires.lock().unwrap().clear();
+    server.responses.lock().unwrap().extend([
+        (200,response(json!({"decision":"memory_search","query":"alpine"}))),
+        (200,response(json!({"decision":"memory_read","sourceId":source}))),
+        (200,response(json!({"decision":"board_post","body":"I retrieved the second topic from my journal"}))),
+        (200,response(json!({"decision":"yield","wakeMode":"event_only","summary":"Source recovered"}))),
+    ]);
+    let run=ok(&app,"home.initiative.run_cycle",json!({"force":true,"locale":"en"}),Some(&p),None).await;
+    assert_eq!(run["executed"],true,"{run}");
+    let wires=server.wires.lock().unwrap();assert_eq!(wires.len(),4);
+    for wire in wires.iter(){assert!(wire.contains("You can search your own memory"));assert!(wire.contains(&ai_home::resident_context::case_id(&p)));assert!(wire.contains("Found the actual second-topic source"));}
+    assert!(wires[2].contains("finish the second topic"));drop(wires);
+    let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM profile_actor_inbox WHERE profile_id=? AND event_kind='tool_result' AND json_extract(body,'$.data.result.action') IN ('memory_search','memory_read')")
+        .bind(&p).fetch_one(&pool).await.unwrap();
+    assert_eq!(receipts,4);
 }

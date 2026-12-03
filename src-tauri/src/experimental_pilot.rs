@@ -220,15 +220,17 @@ Keep entries concise and self-authored.";
                 custom_output_token_field: None,
                 provider_routing: None,
             };
-            let transport = HttpTransport::new().map_err(|_| "RESOURCE_UNAVAILABLE".to_string())?;
+            let _transport = HttpTransport::new().map_err(|_| "RESOURCE_UNAVAILABLE".to_string())?;
             let call_budget = CallBudget::new(
                 std::time::Duration::from_secs(30),
-                2,
+                4,
                 crate::providers::transport::Cancellation::default(),
             )
             .map_err(|_| "RESOURCE_UNAVAILABLE".to_string())?;
-            let resp = transport
-                .execute_chat(&chat_req, &self.credential, &call_budget)
+            let call_budget=call_budget.with_recorder(Arc::new(crate::resident_context::AdditionalReadCalls {
+                pool:self.pool.clone(),profile:self.profile_id.clone(),instance:self.instance_id.clone(),day:self.today.clone(),
+            }));
+            let resp = crate::resident_context::call_with_reads(&self.pool, &chat_req, &self.credential, &call_budget)
                 .await
                 .map_err(|_| "RESOURCE_UNAVAILABLE".to_string())?;
             parse_reflection_output(resp.content()).ok_or_else(|| "RESOURCE_UNAVAILABLE".to_string())
@@ -1538,7 +1540,7 @@ Silence or no_action is allowed and is not consent.";
             provider_routing: None,
         };
 
-        let transport = match HttpTransport::new() {
+        let _transport = match HttpTransport::new() {
             Ok(t) => t,
             Err(_) => {
                 return self
@@ -1556,7 +1558,7 @@ Silence or no_action is allowed and is not consent.";
         };
         let budget = match CallBudget::new(
             std::time::Duration::from_secs(30),
-            2,
+            4,
             crate::providers::transport::Cancellation::default(),
         ) {
             Ok(b) => b,
@@ -1574,7 +1576,11 @@ Silence or no_action is allowed and is not consent.";
                     .await;
             }
         };
-        let response = match transport.execute_chat(&chat_req, &credential, &budget).await {
+        let (read_instance,_) = self.require_instance(profile_id,None).await?;
+        let budget=budget.with_recorder(Arc::new(crate::resident_context::AdditionalReadCalls {
+            pool:self.pool.clone(),profile:profile_id.into(),instance:read_instance,day:today.clone(),
+        }));
+        let response = match crate::resident_context::call_with_reads(&self.pool, &chat_req, &credential, &budget).await {
             Ok(r) => r,
             Err(_) => {
                 return self
@@ -2138,7 +2144,7 @@ Respond ONLY with JSON using one of: \
             provider_routing: None,
         };
 
-        let Ok(transport) = HttpTransport::new() else {
+        let Ok(_transport) = HttpTransport::new() else {
             return self
                 .wake_check(
                     profile_id,
@@ -2150,7 +2156,7 @@ Respond ONLY with JSON using one of: \
         };
         let Ok(budget) = CallBudget::new(
             std::time::Duration::from_secs(30),
-            2,
+            4,
             crate::providers::transport::Cancellation::default(),
         ) else {
             return self
@@ -2162,7 +2168,10 @@ Respond ONLY with JSON using one of: \
                 )
                 .await;
         };
-        let Ok(resp) = transport.execute_chat(&chat_req, &credential, &budget).await else {
+        let budget=budget.with_recorder(Arc::new(crate::resident_context::AdditionalReadCalls {
+            pool:self.pool.clone(),profile:profile_id.into(),instance:instance_id.clone(),day:today.clone(),
+        }));
+        let Ok(resp) = crate::resident_context::call_with_reads(&self.pool, &chat_req, &credential, &budget).await else {
             return self
                 .wake_check(
                     profile_id,

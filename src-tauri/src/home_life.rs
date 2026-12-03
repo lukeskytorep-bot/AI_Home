@@ -699,6 +699,10 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
         }
         self.require_active_profile(profile_id).await?;
 
+        let mut tx=self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+        if let Some(replayed)=check_receipt_tx(&mut tx,request_id,&fingerprint).await? {
+            tx.commit().await.map_err(storage)?;return Ok(replayed);
+        }
         let dir = self.desk_dir(profile_id)?;
         let target = dir.join(file_name);
         let tmp = dir.join(format!("{file_name}.tmp"));
@@ -712,8 +716,14 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
             "sha256": sha,
             "updatedAt": Utc::now().to_rfc3339(),
         });
-        let result = json!({"profileId": profile_id, "file": file});
-        self.save_receipt(request_id, &fingerprint, &result).await?;
+        let mut result = json!({"profileId": profile_id, "file": file});
+        let event=crate::actor_queue::enqueue(&mut tx,profile_id,"desk_note_version","desk",request_id,
+            &format!("Saved {file_name}"),&json!({"fileName":file_name,"content":content,"sha256":sha})).await.map_err(storage)?;
+        sqlx::query("UPDATE profile_actor_inbox SET status='acknowledged',body=json_set(body,'$.status','acknowledged') WHERE profile_id=? AND id=?")
+            .bind(profile_id).bind(&event).execute(&mut *tx).await.map_err(storage)?;
+        result["file"]["sourceId"]=json!(format!("note-version:{event}"));
+        save_receipt_tx(&mut tx,request_id,&fingerprint,&result).await?;
+        tx.commit().await.map_err(storage)?;
         Ok(result)
     }
 

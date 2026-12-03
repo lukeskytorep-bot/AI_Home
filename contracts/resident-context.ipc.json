@@ -1,0 +1,81 @@
+{
+  "contractVersion": 1,
+  "scope": "resident_context",
+  "commands": {
+    "resident.context.get": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "resident.archive.search": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "date": {
+            "type": "string",
+            "maxLength": 10
+          },
+          "kind": {
+            "enum": [
+              "note",
+              "chat",
+              "board",
+              "tool",
+              "memory",
+              "email",
+              "a2a",
+              "task",
+              "goal",
+              "handoff"
+            ]
+          },
+          "caseId": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "resident.archive.read": {
+      "mutates": false,
+      "payload": {
+        "type": "object",
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "caseId": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "sourceId"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object"
+      }
+    }
+  }
+}

@@ -286,6 +286,11 @@ impl Application {
                 Err(code) => reject(&code),
             });
         }
+        if matches!(command, "resident.context.get" | "resident.archive.search" | "resident.archive.read") {
+            return Ok(match crate::resident_context::dispatch(&self.store.pool,r).await {
+                Ok(result)=>Dispatch {response:success(r,result),event:None}, Err(code)=>reject(&code),
+            });
+        }
         if matches!(
             command,
             "session.context.status"

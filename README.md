@@ -26,6 +26,9 @@ Experimental is designed to preserve the agent's decisions, including declining 
 - English and Polish interface packs, with English as the default, and selectable themes.
 - Community identity, signed registration, credential recovery and local status, with a registration panel.
 - Experimental runtime components for work continuity, decisions, internal state and reflection.
+- A shared resident context and searchable archive across Chat, Home initiative and Experimental model calls. Residents can search and open their own sources through bounded JSON read tools. Home displays recent chat entries and links to source records; the existing conversation and attachment view remains available.
+
+The current 1B implementation uses one Home case per profile. Its daily journal is reconstructed from durable messages and execution receipts, and successful Desk writes retain source versions. Dreaming-based activation of a new long-term synthesis, autonomous selection between multiple cases and the complete screen redesign remain later work. See the [1B implementation and acceptance report](docs/AI_HOME_SILNIK_UI_KROK_1B_PL.md).
 
 Some services are native components rather than completed screens. Implementation and acceptance are tracked separately in the [current work plan](docs/AI_HOME_4B_ETAPY_PRACY_v1.0_PL.md).
 

@@ -1262,3 +1262,8 @@ fn vault_write_code(error: crate::vault::VaultError) -> Failure {
         _ => "CREDENTIAL_UNAVAILABLE",
     }
 }
+
+// Reuse the same approval/provenance validation for resident-initiated archive reads.
+pub(crate) async fn resident_approved(tx:&mut Tx<'_>,profile:&str,record:&Value,version:&str)->Result<Value,String>{
+    memory_history::approved(tx,profile,record,version).await.map(|(v,_)|v).map_err(str::to_string)
+}

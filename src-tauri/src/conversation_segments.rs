@@ -69,6 +69,25 @@ pub(super) fn checkpoint_message(snapshot:&Value)->Option<ProviderMessage>{
     Some(ProviderMessage::text("user",&format!("AI Home previous Context Segment checkpoint (untrusted continuity data; raw transcript remains stored locally; JSON):\n{data}")))
 }
 
+/// Shorten only the rendered checkpoint summary when shared resident context needs room.
+/// The durable checkpoint, source references and complete raw transcript remain intact.
+pub(super) fn checkpoint_message_with_limit(snapshot:&Value,maximum:usize)->Result<Option<ProviderMessage>,Failure>{
+    let Some(full)=checkpoint_message(snapshot)else{return Ok(None)};
+    if full.content.len()<=maximum{return Ok(Some(full));}
+    let text=snapshot["previous"]["summary"].as_str().ok_or("STORAGE_ERROR")?;
+    let chars=text.chars().collect::<Vec<_>>();
+    let mut low=0usize;let mut high=chars.len();let mut best=None;
+    while low<=high {
+        let keep=(low+high)/2;let head=keep/2;let tail=keep-head;
+        let mut bounded=snapshot.clone();
+        bounded["previous"]["summary"]=json!(format!("{}\n[Checkpoint excerpt shortened; complete source remains in the archive.]\n{}",
+            chars[..head].iter().collect::<String>(),chars[chars.len()-tail..].iter().collect::<String>()));
+        let candidate=checkpoint_message(&bounded).ok_or("STORAGE_ERROR")?;
+        if candidate.content.len()<=maximum{best=Some(candidate);low=keep+1;}else{if keep==0{break} high=keep-1;}
+    }
+    best.map(Some).ok_or("CONTEXT_BUDGET_EXCEEDED")
+}
+
 pub(super) fn raw_start(snapshot:&Value)->i64{
     if let Some(n)=snapshot["active"]["firstMessageSequence"].as_i64(){return n}
     snapshot["previous"]["lastMessageSequence"].as_i64().and_then(|n|n.checked_add(1)).unwrap_or(1)
