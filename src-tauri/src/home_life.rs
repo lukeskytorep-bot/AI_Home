@@ -640,6 +640,10 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
     async fn list_desk(&self, profile_id: &str) -> Result<Value, String> {
         self.require_active_profile(profile_id).await?;
         let dir = self.desk_dir(profile_id)?;
+        let _=crate::desk_store::reconcile_profile(&self.pool,profile_id,&dir).await;
+        let mut tx=self.pool.begin().await.map_err(storage)?;
+        let canonical=crate::desk_store::latest(&mut tx,profile_id).await?;
+        tx.commit().await.map_err(storage)?;
         let mut items = Vec::new();
         for entry in fs::read_dir(&dir).map_err(|_| "STORAGE_ERROR".to_string())? {
             let Ok(ent) = entry else { continue };
@@ -650,6 +654,7 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
+            if canonical.iter().any(|v|v["fileName"]==name){continue;}
             if !valid_desk_filename(name) {
                 continue;
             }
@@ -661,6 +666,11 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
                 "sha256": sha256_hex(&bytes),
                 "preview": preview,
             }));
+        }
+        for note in canonical {
+            items.retain(|i|i["fileName"]!=note["fileName"]);
+            let content=note["content"].as_str().ok_or("STORAGE_ERROR")?;
+            items.push(json!({"fileName":note["fileName"],"sizeBytes":content.len(),"sha256":note["sha256"],"preview":content.chars().take(400).collect::<String>(),"sourceId":note["sourceId"]}));
         }
         items.sort_by(|a, b| {
             a["fileName"]
@@ -704,10 +714,7 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
             tx.commit().await.map_err(storage)?;return Ok(replayed);
         }
         let dir = self.desk_dir(profile_id)?;
-        let target = dir.join(file_name);
-        let tmp = dir.join(format!("{file_name}.tmp"));
-        fs::write(&tmp, content.as_bytes()).map_err(|_| "STORAGE_ERROR".to_string())?;
-        fs::rename(&tmp, &target).map_err(|_| "STORAGE_ERROR".to_string())?;
+        crate::desk_store::import_legacy(&mut tx,profile_id,&dir,file_name).await?;
 
         let sha = sha256_hex(content.as_bytes());
         let file = json!({
@@ -724,6 +731,8 @@ Ciągłość kontekstu: sprawdzaj `session.context.status`. Gdy okno kontekstowe
         result["file"]["sourceId"]=json!(format!("note-version:{event}"));
         save_receipt_tx(&mut tx,request_id,&fingerprint,&result).await?;
         tx.commit().await.map_err(storage)?;
+        // The committed version is the successful write. Projection failure cannot undo it.
+        let _=crate::desk_store::reconcile_profile(&self.pool,profile_id,&dir).await;
         Ok(result)
     }
 

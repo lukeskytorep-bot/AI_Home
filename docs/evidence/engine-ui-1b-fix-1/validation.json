@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-03",
+  "baseCommit": "7857e7626215c843e5943d442fe1b3b0e2a90f9a",
+  "platform": "Linux x86_64; no-default-features (headless Rust); no Windows acceptance",
+  "results": [
+    {
+      "command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --locked --offline -j 2",
+      "exitCode": 0,
+      "suites": 35,
+      "passed": 730,
+      "failed": 0,
+      "log": "rust-all-targets.log"
+    },
+    {
+      "command": "npm test",
+      "exitCode": 0,
+      "files": 32,
+      "passed": 269,
+      "failed": 0,
+      "log": "frontend-tests.log"
+    },
+    {
+      "command": "npm run build",
+      "exitCode": 0,
+      "log": "frontend-build.log"
+    },
+    {
+      "commands": [
+        "npm run verify:boundaries",
+        "npm run verify:rust-source-text",
+        "npm run verify:command-parity",
+        "npm run verify:standard",
+        "npm run verify:standard-release",
+        "npm run verify:experimental-foundation",
+        "npm run verify:experimental-runtime",
+        "npm run verify:experimental-continuity",
+        "npm run verify:experimental-internal-state",
+        "npm run verify:experimental-reflection",
+        "npm run verify:community-reader",
+        "npm run verify:community-identity"
+      ],
+      "exitCode": 0,
+      "checks": 12,
+      "log": "static-checks.log"
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0
+    }
+  ],
+  "coverage": {
+    "desk": "Real child process exit(87) at old file-replacement/uncommitted-SQL boundary; rollback and committed-version cache repair; legacy snapshot; spaces in file names; hidden staging excluded",
+    "revocation": "Approved memory; real model-request capture; new reference-only receipts, old read/search/continuation/task copies; startup and repeated-outdated cleanup; frontend denied live read",
+    "archive": "64 x 262144-byte versions; search cap fails explicitly; current short note and exact version still open; other-profile denial; expression index query plan"
+  },
+  "limits": [
+    "Windows desktop acceptance open",
+    "No physical-power-loss guarantee",
+    "Search budget remains 16 MiB",
+    "No full Chat/Home merge, active Dreaming synthesis or cross-case Continue now",
+    "Authored replies and notes are not retroactively erased; historical approval audit remains intact",
+    "No public mail or real public model acceptance"
+  ],
+  "warnings": [
+    "Existing Vite main bundle >500 kB",
+    "Existing unused tauri-codegen dependency patch warning; existing unused test helper warning"
+  ]
+}

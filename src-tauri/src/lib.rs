@@ -1,3 +1,5 @@
+mod memory_receipts;
+mod desk_store;
 pub mod resident_context;
 mod actor_queue;
 pub mod community_identity;

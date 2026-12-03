@@ -261,3 +261,49 @@ async fn newly_active_or_replaced_memory_during_post_cannot_commit_stale_answer(
 async fn shared_preflight_counts_exactly_one_full_memory_block_and_its_metadata() {
  let(app,pool,_,s,p,c,_)=memory_fixture().await;save_memory(&app,&s,&p,&c,"Żółć, UTF-8 i metadane.").await;let c=fresh(&app,&p,&c).await;let with=preflight(&app,&p,&c,"Same draft").await;state(&pool,&p,"outdated").await;let without=preflight(&app,&p,&c,"Same draft").await;assert_eq!(with["estimatedInputTokens"].as_u64().unwrap()-without["estimatedInputTokens"].as_u64().unwrap(),with["workingContext"]["inputTokens"].as_u64().unwrap()+with["residentContext"]["inputTokens"].as_u64().unwrap()-without["residentContext"]["inputTokens"].as_u64().unwrap());
 }
+
+#[tokio::test]
+async fn excluded_memory_cannot_return_through_new_or_legacy_read_receipts(){
+ let(app,pool,_,server,p,c,_)=memory_fixture().await;
+ let marker="PRIVATE_REVOCATION_SENTINEL_1BFIX";
+ let version=save_memory(&app,&server,&p,&c,marker).await;
+ let source=format!("memory:{}",version["id"].as_str().unwrap());
+ let c=fresh(&app,&p,&c).await;
+ answer(&server,json!({"decision":"memory_search","query":"PRIVATE_REVOCATION_SENTINEL_1BFIX","kind":"memory"}));
+ answer(&server,json!({"decision":"memory_read","sourceId":source}));
+ server.responses.lock().unwrap().push_back((200,json!({"choices":[{"message":{"content":"Read completed"},"finish_reason":"stop"}]}).to_string()));
+ assert_eq!(chat(&app,&p,&c,"Read your saved source").await["status"],"succeeded");
+ let new:Vec<String>=sqlx::query_scalar("SELECT body FROM profile_actor_inbox WHERE profile_id=? AND event_kind='tool_result'")
+  .bind(&p).fetch_all(&pool).await.unwrap();
+ assert_eq!(new.len(),2);assert!(new.iter().all(|raw|!raw.contains(marker)));
+ // Reproduce copies written by the original 1B version, including a queued continuation.
+ let read=json!({"ack":true,"action":"memory_read","status":"completed","item":{"sourceId":source,"kind":"memory","content":marker}});
+ let search=json!({"ack":true,"action":"memory_search","status":"completed","results":[{"sourceId":source,"kind":"memory","excerpt":marker}]});
+ let receipt=json!({"id":"legacy-read","eventKind":"tool_result","createdAt":"2026-12-03","summary":"Memory read","data":{"result":read}});
+ sqlx::query("INSERT INTO profile_actor_inbox VALUES(?,'legacy-read','acknowledged','tool_result',?,'now')").bind(&p).bind(receipt.to_string()).execute(&pool).await.unwrap();
+ let continuation=json!({"id":"legacy-continuation","eventKind":"async_task_result","summary":"Continue read","createdAt":"2026-12-03","data":{"turnAcks":[read,search]}});
+ sqlx::query("INSERT INTO profile_actor_inbox VALUES(?,'legacy-continuation','unread','async_task_result',?,'now')").bind(&p).bind(continuation.to_string()).execute(&pool).await.unwrap();
+ sqlx::query("INSERT INTO profile_actor_tasks VALUES(?,'legacy-turn','completed','actor_turn',?,'now','now')").bind(&p).bind(json!({"id":"legacy-turn","status":"completed","turnAcks":[read,search]}).to_string()).execute(&pool).await.unwrap();
+ let view=memory_view(&app,&p).await;
+ ok(&app,"memory.outdated.set",json!({"recordId":view["record"]["id"],"outdated":true}),Some(&p),view["record"]["revision"].as_i64()).await;
+ // The same withdrawal command also cleans legacy copies introduced after startup.
+ sqlx::query("INSERT INTO profile_actor_inbox VALUES(?,'late-copy','acknowledged','tool_result',?,'now')").bind(&p).bind(receipt.to_string()).execute(&pool).await.unwrap();
+ let view=memory_view(&app,&p).await;
+ ok(&app,"memory.outdated.set",json!({"recordId":view["record"]["id"],"outdated":true}),Some(&p),view["record"]["revision"].as_i64()).await;
+ let found=ok(&app,"resident.archive.search",json!({"query":marker}),Some(&p),None).await;
+ assert_eq!(found["matchedCount"],0,"{found}");
+ let context=ok(&app,"resident.context.get",json!({}),Some(&p),None).await;assert!(!context.to_string().contains(marker));
+ for id in ["tool:legacy-read","task:legacy-turn"]{
+  let value=ok(&app,"resident.archive.read",json!({"sourceId":id}),Some(&p),None).await;assert!(!value.to_string().contains(marker));
+ }
+ for table in ["profile_actor_inbox","profile_actor_tasks"]{
+  let saved:Vec<String>=sqlx::query_scalar(&format!("SELECT body FROM {table} WHERE profile_id=?")).bind(&p).fetch_all(&pool).await.unwrap();
+  assert!(saved.iter().all(|raw|!raw.contains(marker)));
+ }
+ server.wires.lock().unwrap().clear();
+ answer(&server,json!({"decision":"yield","wakeMode":"event_only","summary":"Unavailable source acknowledged"}));
+ let cycle=ok(&app,"home.initiative.run_cycle",json!({"force":true,"locale":"en"}),Some(&p),None).await;
+ assert_eq!(cycle["executed"],true,"{cycle}");
+ let wires=server.wires.lock().unwrap();assert_eq!(wires.len(),1);
+ assert!(!wires[0].contains(marker));assert!(wires[0].contains("NOT_FOUND"));
+}

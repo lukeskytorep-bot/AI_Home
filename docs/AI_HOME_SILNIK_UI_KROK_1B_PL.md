@@ -1,5 +1,9 @@
 # AI Home — 1B: wspólny kontekst i odczyt pamięci
 
+> Raport pierwotnego 1B. Aktualne poprawki zapisu notatek, wycofania odczytów i otwierania
+> dużego archiwum opisuje [1B FIX 1](AI_HOME_SILNIK_UI_KROK_1B_FIX_1_PL.md).
+> W szczególności znany wpis jest już otwierany bez skanu ograniczonego limitem wyszukiwania.
+
 Data: 3 grudnia 2026. Plan wykonawczy: `AI_HOME_PLAN_ULEPSZENIA_SILNIK_I_UI_v1.2_PL.md`.
 Baza publiczna: `fc9dcc61902e9a4fb7f369c6949b9d4033b291dd` (`1A`).
 Sprawdzono zgodność bajtów tej bazy z poprzednią nakładką 1A FIX 1.

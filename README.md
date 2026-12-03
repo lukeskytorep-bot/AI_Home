@@ -30,6 +30,8 @@ Experimental is designed to preserve the agent's decisions, including declining 
 
 The current 1B implementation uses one Home case per profile. Its daily journal is reconstructed from durable messages and execution receipts, and successful Desk writes retain source versions. Dreaming-based activation of a new long-term synthesis, autonomous selection between multiple cases and the complete screen redesign remain later work. See the [1B implementation and acceptance report](docs/AI_HOME_SILNIK_UI_KROK_1B_PL.md).
 
+[1B Fix 1](docs/AI_HOME_SILNIK_UI_KROK_1B_FIX_1_PL.md) makes committed database versions authoritative for managed Desk notes, keeps memory-read receipts as references with access checked again before reuse, and opens known archive sources independently of search-size limits. Windows acceptance remains open.
+
 Some services are native components rather than completed screens. Implementation and acceptance are tracked separately in the [current work plan](docs/AI_HOME_4B_ETAPY_PRACY_v1.0_PL.md).
 
 ## Community integration

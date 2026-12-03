@@ -178,8 +178,12 @@ impl Store {
         // UX-11: Resident Self-Goals and Active Advisor Corner Log.
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_resident_goals (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('open','in_progress','done','dropped')), body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS profile_advisor_log (profile_id TEXT NOT NULL REFERENCES profiles(id), id TEXT NOT NULL, author TEXT NOT NULL CHECK(author IN ('advisor','resident')), body TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(profile_id,id))").execute(&mut *tx).await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS desk_versions_by_name ON profile_actor_inbox(profile_id,json_extract(body,'$.data.fileName')) WHERE event_kind='desk_note_version' AND status='acknowledged'").execute(&mut *tx).await?;
+        crate::memory_receipts::scrub_existing(&mut tx,None).await?;
         sqlx::query("PRAGMA user_version=22").execute(&mut *tx).await?;tx.commit().await?;
-        let store=Self{pool,path};store.preferences().await?;Ok(store)
+        let store=Self{pool,path};store.preferences().await?;
+        if let Some(path)=store.path.as_deref(){let _=crate::desk_store::reconcile_all(&store.pool,path).await;}
+        Ok(store)
     }
 
     /// Re-wrap an already-open pool for internal/test composition. Backup/restore is unavailable because no filesystem path is attached.

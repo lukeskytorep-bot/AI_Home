@@ -794,7 +794,7 @@ Next Step: {next_step}\n"
         for r in rows {
             let v: Value = serde_json::from_str(r.get::<&str, _>("body"))
                 .map_err(|_| "STORAGE_ERROR".to_string())?;
-            items.push(v);
+            items.push(crate::memory_receipts::reference_only(&v));
         }
         Ok(json!({
             "profileId": profile_id,
@@ -2127,8 +2127,8 @@ Next Step: {next_step}\n"
     ) -> Result<(), String> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
         let progress = sqlx::query("UPDATE profile_actor_tasks SET body=json_set(body,'$.eventIds',json(?),'$.turnAcks',json(?),'$.pendingAction',json(?)) WHERE profile_id=? AND id=? AND status='running'")
-            .bind(json!(event_ids).to_string()).bind(json!(acks).to_string())
-            .bind(action.cloned().unwrap_or(Value::Null).to_string()).bind(profile_id).bind(turn_id)
+            .bind(json!(event_ids).to_string()).bind(crate::memory_receipts::reference_only(&json!(acks)).to_string())
+            .bind(crate::memory_receipts::reference_only(&action.cloned().unwrap_or(Value::Null)).to_string()).bind(profile_id).bind(turn_id)
             .execute(&mut *tx).await.map_err(storage)?;
         if progress.rows_affected() != 1 {
             return Err("RECONCILIATION_REQUIRED".into());
@@ -2460,6 +2460,9 @@ Next Step: {next_step}\n"
 
             // Context failure is a storage/budget failure, not a fictional provider outage.
             let resident_context=crate::resident_context::context(&self.pool,profile_id).await?;
+            let authorized_inbox=crate::resident_context::authorized_values(&self.pool,profile_id,&json!(inbox_events)).await?;
+            let authorized_acks=crate::resident_context::authorized_values(&self.pool,profile_id,&json!(turn_acks)).await?;
+
             let outcome = self
                 .ask_profile_provider(
                     profile_id,
@@ -2470,8 +2473,8 @@ Next Step: {next_step}\n"
                     &goals_list["items"],
                     &advisor_log["items"],
                     &mcp_servers,
-                    &inbox_events,
-                    &turn_acks,
+                    authorized_inbox.as_array().ok_or("STORAGE_ERROR")?,
+                    authorized_acks.as_array().ok_or("STORAGE_ERROR")?,
                     &resident_context,
                     allow_web,
                     allow_forums,
@@ -2921,15 +2924,7 @@ Next Step: {next_step}\n"
             }
             "desk_read" => {
                 let fname = decision["fileName"].as_str().map(str::trim).unwrap_or("");
-                let safe_name = !fname.is_empty()
-                    && fname.len() <= 128
-                    && !fname.contains('/')
-                    && !fname.contains('\\')
-                    && !fname.contains("..")
-                    && !fname.starts_with('.')
-                    && fname
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                let safe_name=crate::desk_store::valid(fname);
                 if !safe_name {
                     let summary = format!("Invalid Desk file name: {fname}");
                     return (
@@ -2938,9 +2933,8 @@ Next Step: {next_step}\n"
                         json!({"ack": false, "action": "desk_read", "status": "failed", "fileName": fname, "error": "VALIDATION_ERROR"}),
                     );
                 }
-                match self.desk_dir(profile_id).and_then(|d| {
-                    fs::read_to_string(d.join(fname)).map_err(|_| "NOT_FOUND".to_string())
-                }) {
+                let read=match self.desk_dir(profile_id){Ok(dir)=>crate::desk_store::read(&self.pool,profile_id,&dir,fname).await,Err(code)=>Err(code)};
+                match read {
                     Ok(raw) => {
                         let excerpt: String = raw.chars().take(4000).collect();
                         let summary = format!("Read {fname} ({} chars) from Resident Desk.", excerpt.len());

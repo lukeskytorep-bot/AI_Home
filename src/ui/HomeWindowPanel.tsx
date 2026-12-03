@@ -131,7 +131,7 @@ interface ToolOutcome {
   subject?: string;
   results?: Array<{title?: string; url?: string; sourceId?: string}>;
   excerpt?: string;
-  item?: {sourceId:string;content:string};
+  item?: {sourceId:string;content?:string};
 }
 
 interface ActorTimelineEvent {
@@ -171,7 +171,7 @@ function toolTimelineItems(events: ActorTimelineEvent[], text: (key: string) => 
       authorLabel: text('engine.action'), tag: text(status), urgentBadge: false, urgentReason: '',
       body: email ? [result.to, result.subject].filter(Boolean).join(' · ') : result.summary ?? event.summary,
       detail: result.detail || result.error,
-      links: result.results || (result.ack && result.sourceId ? [{sourceId:result.sourceId,title:result.fileName||text('timeline.openSource')}] : result.ack && result.noteId ? [{sourceId:'board:'+result.noteId,title:text('timeline.openSource')}] :
+      links: result.results || (result.ack && result.item?.sourceId ? [{sourceId:result.item.sourceId,title:text('timeline.openSource')}] : result.ack && result.sourceId ? [{sourceId:result.sourceId,title:result.fileName||text('timeline.openSource')}] : result.ack && result.noteId ? [{sourceId:'board:'+result.noteId,title:text('timeline.openSource')}] :
         result.ack && result.fileName ? [{sourceId:'note:'+result.fileName,title:result.fileName}] : undefined),
       excerpt: result.excerpt || result.item?.content,
     };

@@ -8,6 +8,7 @@ import {HomeWindowPanel} from '../src/ui/HomeWindowPanel';
 let host: HTMLDivElement, root: Root;
 let events: unknown[], mail: unknown[], journal: unknown[];
 let pulseWait:Promise<void>|undefined;
+let sourceAvailable=true;
 const transport: Transport = {
   mode: 'desktop', subscribe: async () => () => {},
   async dispatch<T>(r: Request): Promise<Response<T>> {
@@ -20,7 +21,7 @@ const transport: Transport = {
       case 'session.context.status': return {contractVersion: 1, requestId: r.requestId, ok: false,
         error: {code: 'RESOURCE_UNAVAILABLE', messageKey: 'error.resource_unavailable', retryable: false}};
       case 'resident.context.get': result={journal}; break;
-      case 'resident.archive.read': result={item:{title:'Recovered source',content:'Full source from the resident archive'}}; break;
+      case 'resident.archive.read': if(!sourceAvailable)return {contractVersion:1,requestId:r.requestId,ok:false,error:{code:'POLICY_DENIED',messageKey:'error.policy_denied',retryable:false}}; result={item:{title:'Recovered source',content:'Full source from the resident archive'}}; break;
       case 'actor.inbox.list': result = {items: events}; break;
       case 'email.message.list': result = {items: mail}; break;
       default: result = {items: []};
@@ -36,7 +37,7 @@ const completed = (id: string, ok: boolean) => ({id: 'done-' + id, eventKind: 'a
       : {error: 'SEARCH_PROVIDER_UNAVAILABLE'})}});
 beforeEach(() => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  events = []; mail = []; journal=[]; pulseWait=undefined; host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  events = []; mail = []; journal=[]; pulseWait=undefined; sourceAvailable=true; host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => {await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals();});
 const render = async () => {await act(async () => root.render(<HomeWindowPanel client={new Client(transport)} locale="en" desktop profileId="p"/>));};
@@ -107,4 +108,16 @@ it('accepts a Home message while a manually started resident turn is still runni
   expect(send.disabled).toBe(false);
   await act(async()=>send.click());expect(draft.value).toBe('');
   await act(async()=>release());
+});
+
+it('opens a reference-only memory receipt through the live source check and displays revoked access without cached content',async()=>{
+  sourceAvailable=false;
+  events=[{id:'reference-read',createdAt:'2026-12-03',eventKind:'tool_result',summary:'Historical memory read',
+    data:{result:{ack:true,action:'memory_read',status:'completed',referenceOnly:true,item:{sourceId:'memory:withdrawn',kind:'memory'}}}}];
+  await render();
+  const open=[...host.querySelectorAll('button')].find(x=>x.textContent==='Open source')!;
+  await act(async()=>open.click());
+  expect(host.querySelector('[role=alert]')).not.toBeNull();
+  expect(host.querySelector('pre')).toBeNull();
+  expect(host.textContent).not.toContain('Full source from the resident archive');
 });

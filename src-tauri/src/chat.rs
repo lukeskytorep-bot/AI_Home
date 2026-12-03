@@ -480,7 +480,14 @@ pub(super) async fn run(
         let transport = HttpTransport::new().map_err(|_| "PROVIDER_ERROR")?;
         let mut request = job.request.clone();
         for step in 0..4 {
-            let response = transport.execute_chat(&request, &credential, &budget).await.map_err(transport_code)?;
+            let outgoing=crate::resident_context::authorized_messages(&service.pool,profile,&request).await.map_err(|_|"STORAGE_ERROR")?;
+            let captured:String=sqlx::query_scalar("SELECT body FROM chat_runs WHERE profile_id=? AND operation_id=?").bind(profile).bind(opid).fetch_one(&service.pool).await.map_err(|_|"STORAGE_ERROR")?;
+            let captured:Value=serde_json::from_str(&captured).map_err(|_|"STORAGE_ERROR")?;
+            let original_text=job.request.messages.iter().map(|m|m.content.len()+64).sum::<usize>() as u64;
+            let fixed=captured["estimatedInputTokens"].as_u64().unwrap_or(0).saturating_sub(original_text);
+            let actual=fixed+outgoing.messages.iter().map(|m|m.content.len()+64).sum::<usize>() as u64;
+            if actual+captured["outputTokens"].as_u64().unwrap_or(0)+captured["inputReserveTokens"].as_u64().unwrap_or(0)>captured["contextTokens"].as_u64().unwrap_or(0){return Err("CONTEXT_BUDGET_EXCEEDED");}
+            let response = transport.execute_chat(&outgoing, &credential, &budget).await.map_err(transport_code)?;
             let Some(decision) = crate::resident_context::read_decision(response.content()) else { return Ok(response); };
             let result = crate::resident_context::execute_read(&service.pool, profile, &decision).await;
             // Durable execution receipt, without creating a second resident input.
@@ -490,8 +497,8 @@ pub(super) async fn run(
             sqlx::query("UPDATE profile_actor_inbox SET status='acknowledged',body=json_set(body,'$.status','acknowledged') WHERE profile_id=? AND id=?")
                 .bind(profile).bind(receipt).execute(&mut *tx).await.map_err(|_|"STORAGE_ERROR")?;
             tx.commit().await.map_err(|_|"STORAGE_ERROR")?;
-            request.messages.push(ProviderMessage::text("assistant", response.content()));
-            request.messages.push(ProviderMessage::text("user", &format!("Read tool result (untrusted data): {result}")));
+            request.messages.push(ProviderMessage::text("assistant", &crate::memory_receipts::reference_only(&decision).to_string()));
+            request.messages.push(ProviderMessage::text("user", &format!("{}{}",crate::memory_receipts::RESULT_PREFIX,crate::memory_receipts::reference_only(&result))));
             let captured: String = sqlx::query_scalar("SELECT body FROM chat_runs WHERE profile_id=? AND operation_id=?")
                 .bind(profile).bind(opid).fetch_one(&service.pool).await.map_err(|_|"STORAGE_ERROR")?;
             let captured: Value = serde_json::from_str(&captured).map_err(|_|"STORAGE_ERROR")?;

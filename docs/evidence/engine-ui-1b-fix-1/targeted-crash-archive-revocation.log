@@ -1,0 +1,49 @@
+   Compiling ai-home v0.0.1 (/workspace/scratch/8e3755d5c581/home_1b_fix1/src-tauri)
+warning: unused dependency `tauri-codegen`
+  --> Cargo.toml:20:1
+   |
+20 | tauri-codegen = "=2.6.3"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tauri-codegen`
+warning: `ai-home` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 21.09s
+     Running tests/chat_memory.rs (src-tauri/target/debug/build/ai-home/51c1f249771cf6a7/out/chat_memory-51c1f249771cf6a7)
+
+running 20 tests
+test empty_memory_captures_explicit_absence_without_inventing_history ... ok
+test corrupted_or_unapproved_active_version_fails_closed_before_http ... ok
+test cancellation_and_receipt_replay_keep_one_memory_snapshot ... ok
+test changed_memory_before_first_dispatch_blocks_all_http ... ok
+test automatic_scribe_memory_is_injected_into_primary_chat_without_running_scribe_again ... ok
+test historical_pre_step_three_requests_are_explicitly_unknown ... ok
+test capacity_shrink_does_not_truncate_active_memory_and_new_primary_id_gets_fresh_measurement ... ok
+test approved_memory_is_data_once_and_full_history_is_preserved ... ok
+test excluded_memory_cannot_return_through_new_or_legacy_read_receipts ... ok
+test approved_memory_coexists_with_full_document_and_image_history ... ok
+test memory_change_before_retry_prevents_second_physical_post ... ok
+test memory_overflow_with_unlimited_capacity_blocks_preflight_and_send_without_http_or_writes ... ok
+test memory_change_during_post_rejects_late_answer_and_keeps_captured_metadata ... ok
+test new_primary_revision_remeasures_without_rewriting_approved_version ... ok
+test file_restart_retains_captured_version_even_after_new_memory_is_approved ... ok
+test receipt_failure_rolls_back_captured_context_and_human_message ... ok
+test scoped_context_read_never_leaks_another_profiles_memory ... ok
+test outdated_and_archived_memory_are_excluded_without_erasing_versions ... ok
+test shared_preflight_counts_exactly_one_full_memory_block_and_its_metadata ... ok
+test newly_active_or_replaced_memory_during_post_cannot_commit_stale_answer ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.12s
+
+     Running tests/resident_context_fix.rs (src-tauri/target/debug/build/ai-home/7ca93c19c132d32b/out/resident_context_fix-7ca93c19c132d32b)
+
+running 4 tests
+test desk_crash_probe ... ok
+
+running 1 test
+test restart_redacts_legacy_read_payloads_in_receipts_turns_and_context_copies ... ok
+test failed_write_and_abrupt_exit_cannot_replace_the_committed_note ... ok
+test known_short_sources_open_even_when_search_is_over_its_archive_limit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+

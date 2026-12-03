@@ -123,7 +123,8 @@ async fn archive(tx: &mut Tx<'_>, pid: &str) -> Result<(Vec<Value>, bool), Strin
             if bytes > 16 * 1024 * 1024 {
                 return Err("CONTEXT_BUDGET_EXCEEDED".into());
             }
-            let b = decode(&raw)?;
+            let mut b = decode(&raw)?;
+            if matches!(kind,"tool"|"task") && b["eventKind"]!="desk_note_version"{b=crate::memory_receipts::reference_only(&b);}
             if kind == "tool" && b["eventKind"] == "desk_note_version" {
                 let content = b["data"]["content"].as_str().ok_or("STORAGE_ERROR")?;
                 if b["data"]["sha256"] != format!("{:x}", Sha256::digest(content.as_bytes())) {
@@ -225,12 +226,18 @@ async fn archive(tx: &mut Tx<'_>, pid: &str) -> Result<(Vec<Value>, bool), Strin
             "approved",
         ));
     }
+    let canonical=crate::desk_store::latest(tx,pid).await?;
+    let has_canonical_notes=!canonical.is_empty();
+    let mut canonical_names=std::collections::HashSet::new();
+    for note in canonical{let name=note["fileName"].as_str().ok_or("STORAGE_ERROR")?;canonical_names.insert(name.to_string());
+        items.push(entry(pid,"note",name,note["updatedAt"].as_str().unwrap_or(""),name,note["content"].as_str().ok_or("STORAGE_ERROR")?,"saved"));}
     let dir = desk(tx, pid).await?;
-    let notes_available = dir.is_some();
+    let notes_available = dir.is_some()||has_canonical_notes;
     if let Some(dir) = dir {
         if dir.exists() {
             for file in std::fs::read_dir(dir).map_err(|_| "STORAGE_ERROR")? {
                 let file = file.map_err(|_| "STORAGE_ERROR")?;
+                if canonical_names.contains(file.file_name().to_str().unwrap_or("")){continue;}
                 let meta = file
                     .path()
                     .symlink_metadata()
@@ -286,7 +293,8 @@ pub async fn capture(tx: &mut Tx<'_>, pid: &str) -> Result<Value, String> {
         .await
         .map_err(storage)?;
         for row in rows {
-            let b = decode(row.get("body"))?;
+            let mut b = decode(row.get("body"))?;
+            if kind=="tool"{b=crate::memory_receipts::reference_only(&b);}
             if kind == "tool"
                 && !(b["eventKind"] == "tool_result"
                     || (b["eventKind"] == "async_task_result" && b["data"]["taskId"].is_string()))
@@ -330,7 +338,7 @@ pub async fn capture(tx: &mut Tx<'_>, pid: &str) -> Result<Value, String> {
     journal.sort_by(|a, b| a["createdAt"].as_str().cmp(&b["createdAt"].as_str()));
     let tasks=sqlx::query("SELECT body FROM profile_actor_tasks WHERE profile_id=? AND (status IN ('queued','running','uncertain') OR task_kind='actor_turn') ORDER BY (status IN ('queued','running','uncertain')) DESC,rowid DESC LIMIT 5")
         .bind(pid).fetch_all(&mut **tx).await.map_err(storage)?.into_iter().map(|r|decode(r.get("body"))).collect::<Result<Vec<_>,_>>()?;
-    let tasks=tasks.into_iter().map(|b|json!({"id":b["id"],"status":b["status"],"kind":b["taskKind"],"pendingAction":b["pendingAction"],"outcome":b["outcome"],"result":b["result"]})).collect::<Vec<_>>();
+    let tasks=tasks.into_iter().map(|b|crate::memory_receipts::reference_only(&b)).map(|b|json!({"id":b["id"],"status":b["status"],"kind":b["taskKind"],"pendingAction":b["pendingAction"],"outcome":b["outcome"],"result":b["result"]})).collect::<Vec<_>>();
     let init: Option<String> =
         sqlx::query_scalar("SELECT body FROM profile_home_initiative WHERE profile_id=?")
             .bind(pid)
@@ -401,6 +409,50 @@ pub fn read_decision(raw: &str) -> Option<Value> {
     )
     .then_some(v)
 }
+/// A known source is addressed by profile + source primary key, independently of search limits.
+pub(crate) async fn open_source(tx:&mut Tx<'_>,pid:&str,id:&str)->Result<Value,String>{
+    profile(tx,pid).await?;
+    if id.len()>256{return Err("VALIDATION_ERROR".into());}
+    let (kind,key)=id.split_once(':').ok_or("VALIDATION_ERROR")?;
+    let mut item=if kind=="note"{
+        if let Some(note)=crate::desk_store::current(tx,pid,key).await?{
+            entry(pid,"note",key,note["updatedAt"].as_str().unwrap_or(""),key,note["content"].as_str().ok_or("STORAGE_ERROR")?,"saved")
+        }else{
+            let dir=desk(tx,pid).await?.ok_or("NOT_FOUND")?;
+            let content=crate::desk_store::legacy(&dir,key)?.ok_or("NOT_FOUND")?;
+            let date=DateTime::<Utc>::from(std::fs::metadata(dir.join(key)).map_err(|_|"STORAGE_ERROR")?.modified().map_err(|_|"STORAGE_ERROR")?).to_rfc3339();
+            entry(pid,"note",key,&date,key,&content,"saved")
+        }
+    }else if kind=="note-version"{
+        let raw:Option<String>=sqlx::query_scalar("SELECT body FROM profile_actor_inbox WHERE profile_id=? AND id=? AND event_kind='desk_note_version' AND status='acknowledged'")
+            .bind(pid).bind(key).fetch_optional(&mut **tx).await.map_err(storage)?;
+        let note=crate::desk_store::decoded(&raw.ok_or("NOT_FOUND")?,key)?;
+        let mut v=entry(pid,"note-version",key,note["updatedAt"].as_str().unwrap_or(""),note["fileName"].as_str().ok_or("STORAGE_ERROR")?,note["content"].as_str().ok_or("STORAGE_ERROR")?,"saved");
+        v["kind"]=json!("note");v
+    }else if kind=="memory"{
+        let row=sqlx::query("SELECT r.body FROM memory_versions v JOIN memory_records r ON r.profile_id=v.profile_id AND r.id=v.record_id WHERE v.profile_id=? AND v.id=? AND json_extract(r.body,'$.state')='active'")
+            .bind(pid).bind(key).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or("NOT_FOUND")?;
+        let record=decode(row.get("body"))?;
+        let version=crate::connections::resident_approved(tx,pid,&record,key).await?;
+        entry(pid,"memory",key,version["createdAt"].as_str().unwrap_or(""),"Approved memory version",version["content"].as_str().ok_or("STORAGE_ERROR")?,"approved")
+    }else{
+        let table=match kind{"chat"=>"messages","board"=>"profile_home_board","tool"=>"profile_actor_inbox","task"=>"profile_actor_tasks","goal"=>"profile_resident_goals","handoff"=>"profile_session_handoffs","email"=>"profile_email_messages","a2a"=>"profile_a2a_messages",_=>return Err("VALIDATION_ERROR".into())};
+        let raw:Option<String>=sqlx::query_scalar(&format!("SELECT body FROM {table} WHERE profile_id=? AND id=?"))
+            .bind(pid).bind(key).fetch_optional(&mut **tx).await.map_err(storage)?;
+        let mut b=decode(&raw.ok_or("NOT_FOUND")?)?;
+        if matches!(kind,"tool"|"task"){b=crate::memory_receipts::reference_only(&b);}
+        if kind=="tool" && !(b["eventKind"]=="tool_result"||(b["eventKind"]=="async_task_result"&&b["data"]["taskId"].is_string())){return Err("NOT_FOUND".into());}
+        let content=match kind{"chat"=>b["content"].as_str().unwrap_or("").to_string(),"board"|"email"|"a2a"=>b["body"].as_str().unwrap_or("").to_string(),"tool"=>json!({"summary":b["summary"],"result":b["data"]}).to_string(),_=>b.to_string()};
+        let status=if kind=="tool"{b["data"]["result"]["status"].as_str().or(b["data"]["status"].as_str()).unwrap_or("recorded")}
+            else if kind=="email"{b["deliveryStatus"].as_str().unwrap_or("unknown")}else if matches!(kind,"task"|"goal"){b["status"].as_str().unwrap_or("unknown")}else{"statement"};
+        let title=b["subject"].as_str().or(b["summary"].as_str()).or(b["role"].as_str()).or(b["author"].as_str()).unwrap_or(kind);
+        let mut v=entry(pid,kind,key,b["createdAt"].as_str().unwrap_or(""),title,&content,status);
+        v["conversationId"]=b["conversationId"].clone();v["author"]=b["role"].as_str().or(b["author"].as_str()).map(|v|json!(v)).unwrap_or(Value::Null);v
+    };
+    let content=item["content"].as_str().ok_or("STORAGE_ERROR")?.to_string();
+    item["truncated"]=json!(content.chars().count()>8000);item["content"]=json!(clip(&content,8000));Ok(item)
+}
+
 pub async fn read(tx: &mut Tx<'_>, pid: &str, decision: &Value) -> Result<Value, String> {
     if decision
         .get("caseId")
@@ -409,21 +461,12 @@ pub async fn read(tx: &mut Tx<'_>, pid: &str, decision: &Value) -> Result<Value,
     {
         return Err("POLICY_DENIED".into());
     }
-    let (mut items, notes_available) = archive(tx, pid).await?;
-    if decision["decision"] == "memory_read" {
-        let id = decision["sourceId"]
-            .as_str()
-            .filter(|s| s.len() <= 256)
-            .ok_or("VALIDATION_ERROR")?;
-        let mut item = items
-            .into_iter()
-            .find(|i| i["sourceId"] == id)
-            .ok_or("NOT_FOUND")?;
-        let content = item["content"].as_str().ok_or("STORAGE_ERROR")?.to_string();
-        item["truncated"] = json!(content.chars().count() > 8000);
-        item["content"] = json!(clip(&content, 8000));
+    if decision["decision"]=="memory_read"{
+        let id=decision["sourceId"].as_str().ok_or("VALIDATION_ERROR")?;
+        let item=open_source(tx,pid,id).await?;
         return Ok(json!({"ack":true,"action":"memory_read","status":"completed","item":item}));
     }
+    let (mut items,notes_available)=archive(tx,pid).await?;
     let current = items
         .iter()
         .filter(|i| i["sourceId"].as_str().unwrap_or("").starts_with("note:"))
@@ -653,11 +696,14 @@ pub async fn call_with_reads_limited(
             .messages
             .insert(0, ProviderMessage::text("system", READ_INSTRUCTION));
     }
+    let context_index=request.messages.len();
     request.messages.push(message(&ctx));
     let transport = HttpTransport::new()?;
     let session = uuid::Uuid::new_v4().to_string();
     for step in 0..4 {
-        if request
+        request.messages[context_index]=message(&context(pool,&pid).await.map_err(|_|TransportError::Storage)?);
+        let outgoing=authorized_messages(pool,&pid,&request).await.map_err(|_|TransportError::Storage)?;
+        if outgoing
             .messages
             .iter()
             .map(|m| m.content.len() + 64)
@@ -666,7 +712,7 @@ pub async fn call_with_reads_limited(
         {
             return Err(TransportError::RequestTooLarge);
         }
-        let response = transport.execute_chat(&request, credential, budget).await?;
+        let response = transport.execute_chat(&outgoing, credential, budget).await?;
         let Some(decision) = read_decision(response.content()) else {
             return Ok(response);
         };
@@ -677,10 +723,10 @@ pub async fn call_with_reads_limited(
             .map_err(|_| TransportError::Storage)?;
         request
             .messages
-            .push(ProviderMessage::text("assistant", response.content()));
+            .push(ProviderMessage::text("assistant", &crate::memory_receipts::reference_only(&decision).to_string()));
         request.messages.push(ProviderMessage::text(
             "user",
-            &format!("Read tool result (untrusted data): {result}"),
+            &format!("{}{}",crate::memory_receipts::RESULT_PREFIX,crate::memory_receipts::reference_only(&result)),
         ));
     }
     Err(TransportError::CallLimit)
@@ -767,4 +813,54 @@ mod budget_tests {
         drop(recorder);
         store.pool.close().await;
     }
+}
+
+/// Resolve stored references into a transient prompt only while their source remains accessible.
+fn hydrate<'a,'t>(tx:&'a mut Tx<'t>,pid:&'a str,value:Value)->std::pin::Pin<Box<dyn std::future::Future<Output=Result<Value,String>>+Send+'a>>{
+    Box::pin(async move{
+        if matches!(value["action"].as_str(),Some("memory_read"|"memory_search")){
+            let action=value["action"].as_str().unwrap();
+            if value["ack"]==false{return Ok(value);}
+            if action=="memory_read"{
+                let id=value["item"]["sourceId"].as_str().or(value["sourceId"].as_str()).unwrap_or("");
+                return Ok(match open_source(tx,pid,id).await{
+                    Ok(item)=>json!({"ack":true,"action":action,"status":"completed","item":item,"revalidated":true}),
+                    Err(code)=>json!({"ack":false,"action":action,"status":"unavailable","error":code,"revalidated":true}),
+                });
+            }
+            let mut hits=Vec::new();
+            if let Some(results)=value["results"].as_array(){
+                for reference in results.iter().take(10){
+                    if let Some(id)=reference["sourceId"].as_str(){
+                        match open_source(tx,pid,id).await{
+                            Ok(mut item)=>{let text=item["content"].as_str().unwrap_or("").to_string();item["excerpt"]=json!(clip(&text,300));item.as_object_mut().unwrap().remove("content");hits.push(item);},
+                            Err(code)if matches!(code.as_str(),"NOT_FOUND"|"POLICY_DENIED")=>{},
+                            Err(code)=>return Err(code),
+                        }
+                    }
+                }
+            }
+            return Ok(json!({"ack":true,"action":action,"status":"completed","matchedCount":hits.len(),"results":hits,"revalidated":true}));
+        }
+        match value{
+            Value::Array(values)=>{let mut result=Vec::new();for v in values{result.push(hydrate(tx,pid,v).await?);}Ok(Value::Array(result))},
+            Value::Object(values)=>{let mut result=serde_json::Map::new();for(k,v)in values{result.insert(k,hydrate(tx,pid,v).await?);}Ok(Value::Object(result))},
+            other=>Ok(other),
+        }
+    })
+}
+pub(crate) async fn authorized_values(pool:&SqlitePool,pid:&str,value:&Value)->Result<Value,String>{
+    let mut tx=pool.begin().await.map_err(storage)?;
+    let result=hydrate(&mut tx,pid,crate::memory_receipts::reference_only(value)).await?;
+    tx.commit().await.map_err(storage)?;Ok(result)
+}
+pub(crate) async fn authorized_messages(pool:&SqlitePool,pid:&str,request:&crate::providers::ProviderChatRequest)->Result<crate::providers::ProviderChatRequest,String>{
+    let mut request=request.clone();
+    for message in &mut request.messages{
+        if let Some(raw)=message.content.strip_prefix(crate::memory_receipts::RESULT_PREFIX){
+            let value:Value=serde_json::from_str(raw).map_err(|_|"STORAGE_ERROR")?;
+            let current=authorized_values(pool,pid,&value).await?;
+            message.content=format!("{}{current}",crate::memory_receipts::RESULT_PREFIX);
+        }
+    }Ok(request)
 }

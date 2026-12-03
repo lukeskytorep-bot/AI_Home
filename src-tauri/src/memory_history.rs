@@ -75,8 +75,12 @@ pub(super) async fn outdated(tx:&mut Tx<'_>,profile:&str,payload:&Value,expected
     let target=if payload["outdated"]==true{"outdated"}else{"active"};
     // Withdrawal never approves or mutates content. Re-enabling verifies the same already committed version.
     if target=="active" {approved(tx,profile,&record,record["activeVersionId"].as_str().unwrap()).await?;}
-    if record["state"]==target{return Ok(record);}
+    if record["state"]==target{
+        crate::memory_receipts::scrub_existing(tx,Some(profile)).await.map_err(|_|"STORAGE_ERROR")?;
+        return Ok(record);
+    }
     record["state"]=json!(target);bump(&mut record)?;put(tx,"memory_records",&record,false,expected).await?;
+    crate::memory_receipts::scrub_existing(tx,Some(profile)).await.map_err(|_|"STORAGE_ERROR")?;
     event(tx,profile,"memory.changed",&record).await?;
     Ok(record)
 }

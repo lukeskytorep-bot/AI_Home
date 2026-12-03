@@ -17,10 +17,11 @@ pub(crate) async fn enqueue(
     let digest = Sha256::digest(json!([profile, kind, source, identity]).to_string().as_bytes());
     let id = format!("evt_{digest:x}");
     let created = Utc::now().to_rfc3339();
+    let safe_data=if matches!(kind,"tool_result"|"async_task_result"){crate::memory_receipts::reference_only(data)}else{data.clone()};
     let body = json!({
         "schemaVersion":1, "id":id, "profileId":profile, "status":"unread",
         "eventKind":kind, "source":source, "summary":summary, "caseId":crate::resident_context::case_id(profile),
-        "data":data, "createdAt":created
+        "data":safe_data, "createdAt":created
     });
     sqlx::query("INSERT OR IGNORE INTO profile_actor_inbox(profile_id,id,status,event_kind,body,created_at) VALUES(?,?,'unread',?,?,?)")
         .bind(profile).bind(&id).bind(kind).bind(body.to_string()).bind(created)
